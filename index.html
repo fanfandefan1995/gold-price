@@ -312,6 +312,42 @@ canvas#sparkline {
   background: rgba(124,77,255,0.2);
   color: var(--accent);
 }
+
+/* 设置面板里的测试提醒按钮 */
+.alert-test-btn {
+  width: 100%;
+  padding: 12px;
+  margin-bottom: 10px;
+  border: 1px dashed var(--red);
+  border-radius: 8px;
+  background: rgba(211,47,47,0.12);
+  color: var(--red);
+  font-size: 0.95em;
+  font-weight: 600;
+}
+.alert-test-btn:active { background: rgba(211,47,47,0.25); }
+
+/* 到价提醒横幅 */
+.alert-banner {
+  display: none;
+  position: fixed;
+  top: 0; left: 0; right: 0;
+  z-index: 999;
+  background: linear-gradient(90deg, #d32f2f, #b71c1c);
+  color: #fff;
+  padding: 14px 16px;
+  font-size: 0.95em;
+  font-weight: 600;
+  text-align: center;
+  box-shadow: 0 2px 12px rgba(0,0,0,0.5);
+  animation: alertPulse 1.2s infinite;
+  cursor: pointer;
+}
+.alert-banner.show { display: block; }
+@keyframes alertPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.8; }
+}
 </style>
 </head>
 <body>
@@ -319,6 +355,12 @@ canvas#sparkline {
 <div class="header">
   <h1>REAL-TIME GOLD</h1>
   <div class="subtitle">实时黄金价格监控</div>
+</div>
+
+<!-- 到价提醒横幅（触发时显示，点击关闭） -->
+<div class="alert-banner" id="priceAlertBanner" onclick="this.classList.remove('show')">
+  <span id="priceAlertText">🔔 到价提醒</span>
+  <span style="font-size:0.8em;opacity:0.8;margin-left:8px;">点击关闭</span>
 </div>
 
 <div class="status-bar">
@@ -462,6 +504,7 @@ canvas#sparkline {
       <option value="计算">仅国际盘换算（不用上金所）</option>
       <option value="goldprice">仅 goldprice.org（国内多不可达）</option>
     </select>
+        <button class="alert-test-btn" onclick="testAlert()">🔔 测试提醒效果（横幅+震动+响铃+通知）</button>
     <button class="panel-close" onclick="saveSettings()">保存</button>
   </div>
 </div>
@@ -652,6 +695,7 @@ async function fetchGoldPrice() {
 
   updateUI(result);
   setStatus('ok', `已更新 · ${result.source}`);
+  loadAlertConfig(); // 后台同步最新阈值，不阻塞渲染
 
   // 记录走势：先过脏点校验，不合格不入历史（避免污染整天曲线与今开基准）
   if (result.cnyPerG > 0) {
@@ -792,7 +836,89 @@ function renderCmb(base) {
   document.getElementById('cmbSell').textContent = sell > 0 ? sell.toFixed(2) + ' 元/克' : '--';
   document.getElementById('cmbSpreadShow').textContent = '±' + sp.toFixed(1) + ' 元/克';
   document.getElementById('cmbRoundTrip').textContent = (sp * 2).toFixed(1) + ' 元/克';
+  checkAlert(buy, sell);
   return { buy, sell };
+}
+
+// ===== 到价提醒（与 Actions 共用 alert-config.json 的阈值）=====
+let alertCfg = { lower: null, upper: null };
+let alertArmed = true; // 价格回升到阈值上方 1 元后才重新武装，避免每次刷新都震
+let alertNotifOk = false;
+
+async function loadAlertConfig() {
+  try {
+    const resp = await fetch('alert-config.json?cb=' + Date.now());
+    if (resp.ok) {
+      const j = await resp.json();
+      alertCfg.lower = j.lower; alertCfg.upper = j.upper;
+    }
+  } catch (e) { /* 拿不到就沿用上次的阈值 */ }
+}
+
+function checkAlert(cmbBuy, cmbSell) {
+  const lower = alertCfg.lower;
+  if (!lower || !(cmbBuy > 0)) return;
+  if (cmbBuy <= lower && alertArmed) {
+    alertArmed = false;
+    fireAlert(cmbBuy, cmbSell);
+  } else if (cmbBuy > lower + 1) {
+    alertArmed = true;
+  }
+}
+
+function fireAlert(cmbBuy, cmbSell) {
+  document.getElementById('priceAlertText').textContent =
+    '🔔 招行买入价 ' + cmbBuy.toFixed(2) + ' 元/克已到你的抄底线 ' + alertCfg.lower +
+    '（卖出价 ' + cmbSell.toFixed(2) + '）';
+  document.getElementById('priceAlertBanner').classList.add('show');
+  try { if (navigator.vibrate) navigator.vibrate([300, 150, 300, 150, 300]); } catch (e) {}
+  beep();
+  if (alertNotifOk) {
+    try {
+      new Notification('金价到价提醒', {
+        body: '招行买入价 ' + cmbBuy.toFixed(2) + ' 已到抄底线 ' + alertCfg.lower,
+        tag: 'gold-price-alert'
+      });
+    } catch (e) {}
+  }
+}
+
+// 三声提示音（Web Audio 现场合成，无需音频文件）
+let audioCtx = null;
+function beep() {
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    audioCtx = audioCtx || new AC();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const t0 = audioCtx.currentTime;
+    [0, 0.28, 0.56].forEach(offset => {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.connect(gain); gain.connect(audioCtx.destination);
+      osc.type = 'square'; osc.frequency.value = 880;
+      gain.gain.setValueAtTime(0.25, t0 + offset);
+      gain.gain.exponentialRampToValueAtTime(0.001, t0 + offset + 0.22);
+      osc.start(t0 + offset); osc.stop(t0 + offset + 0.25);
+    });
+  } catch (e) {}
+}
+
+// 浏览器要求通知权限必须由用户手势触发：首次点击页面时请求一次
+document.addEventListener('click', function requestNotif() {
+  if (!('Notification' in window)) return;
+  if (Notification.permission === 'granted') { alertNotifOk = true; return; }
+  if (Notification.permission === 'default') {
+    Notification.requestPermission().then(p => { alertNotifOk = (p === 'granted'); });
+  }
+}, { once: true });
+
+// 手动测试提醒效果（真实到价前可随时试）
+function testAlert() {
+  const buyText = document.getElementById('cmbBuy').textContent;
+  const buy = parseFloat(buyText) || 815;
+  alertCfg.lower = alertCfg.lower || 770; // 测试时显示一个明确的基准
+  fireAlert(buy, Math.max(buy - 5, 0));
 }
 
 // currentPrice 传入的是招行卖出价（可落袋价），不是大盘价
@@ -1008,6 +1134,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // ===== Init =====
+loadAlertConfig();
 drawChart();
 fetchGoldPrice();
 startAutoRefresh();
