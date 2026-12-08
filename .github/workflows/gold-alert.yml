@@ -4,6 +4,8 @@ on:
   schedule:
     # 每 15 分钟一次。公开仓库的定时任务在负载高时可能延迟几分钟，对抄底提醒足够
     - cron: '*/15 * * * *'
+    # 每周一 12:04（北京时间）跑一次保活检查，见文件末尾 keepalive job
+    - cron: '0 4 * * 1'
   workflow_dispatch: {}
   push:
     paths:
@@ -43,3 +45,30 @@ jobs:
         env:
           SCT_KEY: ${{ secrets.SCT_KEY }}
         run: node scripts/gold-alert.mjs
+
+  # GitHub 会停用「60 天内仓库没有任何提交」的仓库的定时任务（scheduled workflow）。
+  # 这里每周检查一次，距上次提交达到 45 天就空提交一次，把计时重置，避免提醒悄悄失效。
+  # 阈值 45 天 + 每周检查 7 天 = 最坏 52 天触发，留 8 天余量。
+  keepalive:
+    if: github.event.schedule == '0 4 * * 1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: write
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v4
+
+      - name: 距上次提交超过 45 天则空提交一次
+        run: |
+          LAST=$(git log -1 --format=%ct)
+          DAYS=$(( ($(date +%s) - LAST) / 86400 ))
+          echo "距上次提交: ${DAYS} 天（阈值 45 天）"
+          if [ "$DAYS" -lt 45 ]; then
+            echo "未到阈值，无需保活"
+            exit 0
+          fi
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --allow-empty -m "chore: keepalive (guard against scheduled workflow auto-disable)"
+          git push

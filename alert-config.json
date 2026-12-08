@@ -1,7 +1,7 @@
 {
   "basis": "cmbBuy",
   "cmbSpread": 2.5,
-  "lower": 830,
+  "lower": 785,
   "upper": null,
   "enabled": true,
   "dedupHours": 6,
