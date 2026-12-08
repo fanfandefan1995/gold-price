@@ -331,7 +331,7 @@ canvas#sparkline {
 <div class="price-main">
   <div class="label">国内金价（元/克）</div>
   <div class="value" id="cnyPrice">--</div>
-  <div class="unit">CNY / g · 上海金交所参考</div>
+  <div class="unit" id="cnyUnit">CNY / g · 加载中...</div>
   <div class="change" id="cnyChange">--</div>
 </div>
 
@@ -432,9 +432,9 @@ canvas#sparkline {
     </select>
     <label>数据源优先级</label>
     <select id="setSource">
-      <option value="auto" selected>自动（三个源依次尝试）</option>
-      <option value="goldprice">仅 goldprice.org</option>
-      <option value="计算">仅汇率换算备用源</option>
+      <option value="auto" selected>自动（上金所实盘 + 国际盘）</option>
+      <option value="计算">仅国际盘换算（不用上金所）</option>
+      <option value="goldprice">仅 goldprice.org（国内多不可达）</option>
     </select>
     <button class="panel-close" onclick="saveSettings()">保存</button>
   </div>
@@ -449,7 +449,8 @@ let state = {
   priceHistory: [],
   timer: null,
   countdownTimer: null,
-  source: 'auto'
+  source: 'auto',
+  lastGoodFx: 0
 };
 
 // Load saved settings
@@ -480,7 +481,60 @@ function savePriceHistory() {
 }
 state.priceHistory = loadPriceHistory();
 
+// ===== 汇率缓存（只存真实值，绝不存硬编码兜底）=====
+function loadFxCache() {
+  try {
+    const o = JSON.parse(localStorage.getItem('goldFxCache') || 'null');
+    // 24 小时内的合理汇率才可复用
+    if (o && o.fx > 6 && o.fx < 9 && (Date.now() - (o.ts || 0) < 86400000)) {
+      state.lastGoodFx = o.fx;
+      return o.fx;
+    }
+  } catch(e) {}
+  return 0;
+}
+function persistFxCache() {
+  try {
+    localStorage.setItem('goldFxCache', JSON.stringify({ fx: state.lastGoodFx, ts: Date.now() }));
+  } catch(e) {}
+}
+// 汇率只接受合理值；接口失败则退回上次有效值；都没有则返回 0（宁可显示“汇率未知”，也不编一个）
+function resolveFx(raw) {
+  if (raw > 6 && raw < 9) {
+    state.lastGoodFx = raw;
+    persistFxCache();
+    return raw;
+  }
+  return state.lastGoodFx || 0;
+}
+loadFxCache();
+
 // ===== API Sources =====
+// Source 0: 东方财富——上金所 Au99.99 实盘报价（真实国内价，非换算）
+async function fetchFromEastMoney() {
+  const url = 'https://push2.eastmoney.com/api/qt/stock/get?secid=118.AU9999'
+    + '&fields=f43,f44,f45,f46,f57,f58,f59,f60,f86,f169,f170';
+  const resp = await fetch(url, {
+    signal: AbortSignal.timeout(8000),
+    headers: { 'Accept': 'application/json' }
+  });
+  if (!resp.ok) throw new Error('eastmoney HTTP ' + resp.status);
+  const j = await resp.json();
+  const d = j && j.data;
+  if (!d || !d.f43) throw new Error('eastmoney no data');
+  const scale = Math.pow(10, (typeof d.f59 === 'number' ? d.f59 : 2));
+  return {
+    cnyPerG:      d.f43 / scale,
+    cnyHigh:      d.f44 / scale,
+    cnyLow:       d.f45 / scale,
+    cnyOpen:      d.f46 / scale,
+    cnyPrevClose: d.f60 / scale,
+    cnyChangeAbs: (d.f169 || 0) / scale,
+    cnyChange:    (d.f170 || 0) / 100,   // f170=60 → 0.60%
+    quoteTs:      (d.f86 || 0) * 1000,
+    source: 'eastmoney 上金所Au9999'
+  };
+}
 // Source 1: goldprice.org (direct international+CNY)
 async function fetchFromGoldPriceOrg() {
   const resp = await fetch('https://data-asg.goldprice.org/dbXRates/USD,CNY', {
@@ -519,11 +573,12 @@ async function fetchFromGoldApi() {
   ]);
   const usdPerOz = xau?.price || 0;
   if (!usdPerOz) throw new Error('gold-api no price');
-  const usdCny = fx?.rates?.CNY || 7.25;
-  const cnyPerG = (usdPerOz * usdCny) / 31.1035;
+  const usdCny = resolveFx(fx?.rates?.CNY);
+  const cnyPerG = usdCny ? (usdPerOz * usdCny) / 31.1035 : 0;
   return {
     usdPerOz,
     cnyPerG,
+    fx: usdCny,
     usdChange: 0, cnyChange: 0, usdChangeAbs: 0, cnyChangeAbs: 0,
     silver: xag?.price || 0,
     platinum: xpt?.price || 0,
@@ -533,58 +588,35 @@ async function fetchFromGoldApi() {
   };
 }
 
-// Source 3: er-api + gold-api 贵金属
-async function fetchFromExchange() {
-  const j = u => fetch(u, { signal: AbortSignal.timeout(8000) }).then(r => r.json()).catch(() => ({}));
-  const [fx, xag, xpt, xpd] = await Promise.all([
-    j('https://open.er-api.com/v6/latest/XAU'),
-    j('https://api.gold-api.com/price/XAG'),
-    j('https://api.gold-api.com/price/XPT'),
-    j('https://api.gold-api.com/price/XPD')
-  ]);
-  if (fx?.result !== 'success' && !fx?.rates) throw new Error('er-api failed');
-  const usdPerOz = fx?.rates?.USD || 0;
-  const cnyPerOz = fx?.rates?.CNY || 0;
-  const cnyPerG = cnyPerOz / 31.1035;
-  if (!usdPerOz && !cnyPerG) throw new Error('er-api no gold data');
-  return {
-    usdPerOz,
-    cnyPerG,
-    usdChange: 0, cnyChange: 0, usdChangeAbs: 0, cnyChangeAbs: 0,
-    silver: xag?.price || 0,
-    platinum: xpt?.price || 0,
-    palladium: xpd?.price || 0,
-    ts: Date.now(),
-    source: 'er-api(XAU)'
-  };
-}
+// Source 3（已移除）: er-api 的 XAU 代码实测返回 unsupported-code，
+// 且该换算路径已被「上金所实盘 + gold-api」取代，不再保留无调用点的死代码。
 
 async function fetchGoldPrice() {
   setStatus('loading', '获取数据中...');
-  let result = null;
+
+  // 并行发起、互不阻塞：东财=国内实盘价，gold-api=国际价+贵金属+汇率
+  const emP = fetchFromEastMoney();
+  const intlP = fetchFromGoldApi();
+
+  let em = null;
+  if (state.source !== '计算') {
+    try {
+      em = await emP;
+      // 首屏关键：国内金价一到就渲染，不等国际源
+      if (em && em.cnyPerG > 0) renderDomesticFast(em);
+    } catch (e) { console.warn('eastmoney failed: ' + e.message); }
+  }
+
+  let intl = null;
+  if (state.source !== 'goldprice') {
+    try { intl = await intlP; } catch (e) { console.warn('gold-api failed: ' + e.message); }
+  }
 
   if (state.source === 'goldprice') {
-    // 仅 goldprice（含涨跌幅，但国内可能超时）
-    try { result = await fetchFromGoldPriceOrg(); } catch (e) { console.warn(e.message); }
-  } else if (state.source === '计算') {
-    // 仅 gold-api
-    try { result = await fetchFromGoldApi(); } catch (e) { console.warn(e.message); }
-  } else {
-    // auto：gold-api 为主（CORS稳、含贵金属），并行用 goldprice 补充涨跌幅
-    const [apiRes, gpRes] = await Promise.allSettled([
-      fetchFromGoldApi(),
-      fetchFromGoldPriceOrg()
-    ]);
-    result = apiRes.status === 'fulfilled' ? apiRes.value
-           : (gpRes.status === 'fulfilled' ? gpRes.value : null);
-    // gold-api 成功但缺涨跌幅时，用 goldprice 的涨跌幅补充
-    if (result && apiRes.status === 'fulfilled' && gpRes.status === 'fulfilled') {
-      const g = gpRes.value;
-      result.usdChange = g.usdChange; result.usdChangeAbs = g.usdChangeAbs;
-      result.cnyChange = g.cnyChange; result.cnyChangeAbs = g.cnyChangeAbs;
-      result.source = 'gold-api + goldprice';
-    }
+    try { intl = await fetchFromGoldPriceOrg(); } catch (e) { console.warn(e.message); }
   }
+
+  const result = mergeSources(em, intl);
 
   if (!result || (!result.usdPerOz && !result.cnyPerG)) {
     setStatus('error', '数据获取失败，请检查网络');
@@ -594,30 +626,96 @@ async function fetchGoldPrice() {
   updateUI(result);
   setStatus('ok', `已更新 · ${result.source}`);
 
-  // Record price for chart (persist per-day)
+  // 记录走势：先过脏点校验，不合格不入历史（避免污染整天曲线与今开基准）
   if (result.cnyPerG > 0) {
-    state.priceHistory.push({ time: new Date(), price: result.cnyPerG, usd: result.usdPerOz });
-    if (state.priceHistory.length > 2000) state.priceHistory.shift();
-    savePriceHistory();
+    if (isSanePrice(result.cnyPerG, result.cnyOpen)) {
+      state.priceHistory.push({ time: new Date(), price: result.cnyPerG, usd: result.usdPerOz });
+      if (state.priceHistory.length > 2000) state.priceHistory.shift();
+      savePriceHistory();
+    } else {
+      console.warn('脏点已拦截: ' + result.cnyPerG);
+    }
   }
   drawChart();
 
-  // 日内涨跌兑底：无外部涨跌幅时，用当天首点作今开
+  // 日内涨跌兜底：仅当拿不到东财真实涨跌幅时才算，并优先用真实今开作基准
   if (!result.cnyChange && !result.usdChange && state.priceHistory.length >= 2) {
-    renderIntradayChange();
+    renderIntradayChange(result.cnyOpen);
   }
+}
+
+// 合并两路数据：国内价优先用东财实盘，退回国际换算
+function mergeSources(em, intl) {
+  if (!em && !intl) return null;
+  const r = {
+    usdPerOz: intl && intl.usdPerOz || 0,
+    silver: intl && intl.silver || 0,
+    platinum: intl && intl.platinum || 0,
+    palladium: intl && intl.palladium || 0,
+    fx: intl && intl.fx || 0,
+    usdChange: 0, usdChangeAbs: 0,
+    cnyChange: 0, cnyChangeAbs: 0,
+    ts: Date.now(),
+    domesticReal: false
+  };
+  if (em) {
+    r.cnyPerG = em.cnyPerG;
+    r.cnyOpen = em.cnyOpen;
+    r.cnyHigh = em.cnyHigh;
+    r.cnyLow = em.cnyLow;
+    r.cnyPrevClose = em.cnyPrevClose;
+    r.cnyChange = em.cnyChange;
+    r.cnyChangeAbs = em.cnyChangeAbs;
+    r.domesticReal = true;
+  } else {
+    r.cnyPerG = intl && intl.cnyPerG || 0;
+  }
+  // er-api 不可用时，用实盘价与国际价反推汇率（仍优于硬编码）
+  if (!r.fx && r.usdPerOz > 0 && r.cnyPerG > 0) {
+    r.fx = resolveFx((r.cnyPerG * 31.1035) / r.usdPerOz);
+  }
+  const parts = [];
+  if (em) parts.push('上金所实盘');
+  if (intl) parts.push('gold-api');
+  r.source = parts.join(' + ') || '--';
+  return r;
+}
+
+// 首屏快速渲染：只更新国内金价与涨跌，不等国际源
+function renderDomesticFast(em) {
+  document.getElementById('cnyPrice').textContent = em.cnyPerG.toFixed(2);
+  const el = document.getElementById('cnyChange');
+  const sign = em.cnyChange >= 0 ? '+' : '';
+  el.textContent = `${sign}${em.cnyChangeAbs.toFixed(2)} (${sign}${em.cnyChange.toFixed(2)}%) 上金所`;
+  el.className = 'change ' + (em.cnyChange >= 0 ? 'up' : 'down');
+  updateCostDisplay(em.cnyPerG);
+}
+
+// 脏点拦截：偏离今开（或前值）超过 3% 的点不写入历史
+function isSanePrice(price, refOpen) {
+  if (!(price > 0)) return false;
+  const ref = refOpen || (state.priceHistory.length
+    ? state.priceHistory[state.priceHistory.length - 1].price : 0);
+  if (!ref) return true;
+  return Math.abs(price - ref) / ref <= 0.03;
 }
 
 // ===== UI Update =====
 function updateUI(data) {
   // Main CNY price
   document.getElementById('cnyPrice').textContent = data.cnyPerG > 0 
-    ? data.cnyPerG.toFixed(1) : '--';
+    ? data.cnyPerG.toFixed(2) : '--';
+
+  // 口径标注：明确区分实盘价与换算价，避免用户对精度产生误预期
+  document.getElementById('cnyUnit').textContent = data.cnyPerG > 0
+    ? (data.domesticReal ? 'CNY / g · 上金所 Au99.99 实盘' : 'CNY / g · 国际盘换算（非实盘）')
+    : 'CNY / g · 暂无数据';
   
   const cnyChgEl = document.getElementById('cnyChange');
   if (data.cnyChange !== 0) {
     const sign = data.cnyChange >= 0 ? '+' : '';
-    cnyChgEl.textContent = `${sign}${data.cnyChangeAbs.toFixed(2)} (${sign}${data.cnyChange.toFixed(2)}%)`;
+    const tag = data.domesticReal ? ' 上金所' : ' 日内';
+    cnyChgEl.textContent = `${sign}${data.cnyChangeAbs.toFixed(2)} (${sign}${data.cnyChange.toFixed(2)}%)${tag}`;
     cnyChgEl.className = 'change ' + (data.cnyChange >= 0 ? 'up' : 'down');
   }
   
@@ -632,16 +730,13 @@ function updateUI(data) {
     usdChgEl.className = 'card-change ' + (data.usdChange >= 0 ? 'up' : 'down');
   }
   
-  // Exchange rate (implied)
-  let impliedFx = 0;
-  if (data.usdPerOz > 0 && data.cnyPerG > 0) {
-    impliedFx = (data.cnyPerG * 31.1035) / data.usdPerOz;
-    document.getElementById('fxRate').textContent = impliedFx.toFixed(4);
-  }
+  // 汇率：用真实汇率；未知就明写“未知”，不再编硬编码值
+  const fxEl = document.getElementById('fxRate');
+  fxEl.textContent = data.fx > 0 ? data.fx.toFixed(4) : '未知';
 
-  // Other metals: 美元/盎司 → 人民币元/克（与黄金同口径换算）
-  const toCnyPerG = usd => (usd > 0 && impliedFx > 0)
-    ? (usd * impliedFx / 31.1035).toFixed(2) : '--';
+  // Other metals: 美元/盎司 → 人民币元/克；汇率未知则显示 --（绝不套 7.25）
+  const toCnyPerG = usd => (usd > 0 && data.fx > 0)
+    ? (usd * data.fx / 31.1035).toFixed(2) : '--';
   document.getElementById('silverPrice').textContent = toCnyPerG(data.silver);
   document.getElementById('platinumPrice').textContent = toCnyPerG(data.platinum);
   document.getElementById('palladiumPrice').textContent = toCnyPerG(data.palladium);
@@ -686,14 +781,15 @@ function setStatus(type, text) {
   document.getElementById('statusText').textContent = text;
 }
 
-// 日内涨跌（相对当天第一个采集点）
-function renderIntradayChange() {
+// 日内涨跌（基准优先用真实今开，退回当天首个采集点）
+function renderIntradayChange(refOpen) {
   const first = state.priceHistory[0];
   const cur = state.priceHistory[state.priceHistory.length - 1];
-  if (!first || !cur || !first.price || !cur.price) return;
+  const base = refOpen || (first && first.price);
+  if (!cur || !base || !cur.price) return;
   // 国内 CNY
-  const cnyDiff = cur.price - first.price;
-  const cnyPct = cnyDiff / first.price * 100;
+  const cnyDiff = cur.price - base;
+  const cnyPct = cnyDiff / base * 100;
   const cnyEl = document.getElementById('cnyChange');
   const s1 = cnyDiff >= 0 ? '+' : '';
   cnyEl.textContent = `${s1}${cnyDiff.toFixed(2)} (${s1}${cnyPct.toFixed(2)}%) 日内`;

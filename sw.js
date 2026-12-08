@@ -1,4 +1,4 @@
-const CACHE_NAME = 'gold-tool-v2';
+const CACHE_NAME = 'gold-tool-v3';
 const ASSETS = ['./', './index.html', './manifest.json', './icon.svg'];
 
 self.addEventListener('install', e => {
@@ -23,6 +23,7 @@ self.addEventListener('fetch', e => {
     url.includes('gold-api.com') ||
     url.includes('er-api.com') ||
     url.includes('goldprice.org') ||
+    url.includes('eastmoney.com') ||
     url.includes('exchangerate')
   ) {
     e.respondWith(fetch(e.request));
