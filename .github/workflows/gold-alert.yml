@@ -1,0 +1,45 @@
+name: 金价到价提醒
+
+on:
+  schedule:
+    # 每 15 分钟一次。公开仓库的定时任务在负载高时可能延迟几分钟，对抄底提醒足够
+    - cron: '*/15 * * * *'
+  workflow_dispatch: {}
+  push:
+    paths:
+      - 'alert-config.json'
+      - 'scripts/gold-alert.mjs'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gold-alert
+  cancel-in-progress: false
+
+jobs:
+  alert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v4
+
+      - name: 准备 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      # 去重状态：靠 Actions 缓存跨次运行传递，避免同一方向反复刷屏
+      - name: 恢复提醒状态
+        uses: actions/cache@v4
+        with:
+          path: .alert-state
+          key: alert-state-${{ github.run_id }}
+          restore-keys: |
+            alert-state-
+
+      - name: 运行监控与提醒
+        env:
+          SCT_KEY: ${{ secrets.SCT_KEY }}
+        run: node scripts/gold-alert.mjs

@@ -1,0 +1,9 @@
+# 本地临时文件（调试脚本、日志），不入库
+.vercel-tmp/
+
+# Actions 去重状态（由 actions/cache 管理，不入库）
+.alert-state/
+
+# 系统文件
+.DS_Store
+Thumbs.db
