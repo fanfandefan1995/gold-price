@@ -351,6 +351,30 @@ canvas#sparkline {
   </div>
 </div>
 
+<!-- 招商银行黄金账户（基于上金所实盘价 + 点差推算） -->
+<div class="cost-section">
+  <h3>🏦 招商银行黄金账户</h3>
+  <div class="cost-row">
+    <span class="cost-label">买入价（抄底要付）</span>
+    <span class="cost-value" id="cmbBuy" style="color:var(--red)">--</span>
+  </div>
+  <div class="cost-row">
+    <span class="cost-label">卖出价（赎回能拿）</span>
+    <span class="cost-value" id="cmbSell" style="color:var(--green)">--</span>
+  </div>
+  <div class="cost-row">
+    <span class="cost-label">单边点差</span>
+    <span class="cost-value" id="cmbSpreadShow" style="color:var(--text-dim)">--</span>
+  </div>
+  <div class="cost-row">
+    <span class="cost-label">一进一出磨损</span>
+    <span class="cost-value" id="cmbRoundTrip" style="color:var(--text-dim)">--</span>
+  </div>
+  <div style="font-size:0.72em;color:var(--text-dim);margin-top:6px;line-height:1.5;">
+    由上金所实盘价 ± 点差推算，非招行自有报价；招行会调整点差，如与 App 实际不符请在设置里修改。
+  </div>
+</div>
+
 <!-- Cost Comparison -->
 <div class="cost-section">
   <h3>💰 我的持仓对比</h3>
@@ -362,7 +386,7 @@ canvas#sparkline {
     </div>
   </div>
   <div class="cost-row">
-    <span class="cost-label">当前盈亏</span>
+    <span class="cost-label">当前盈亏（招行卖出价口径）</span>
     <span class="cost-value" id="profitInfo">--</span>
   </div>
   <div class="cost-row">
@@ -422,6 +446,8 @@ canvas#sparkline {
     <h3>设置</h3>
     <label>买入成本（元/克）</label>
     <input type="number" id="setCost" value="765" step="1">
+    <label>招行单边点差（元/克）</label>
+    <input type="number" id="setSpread" value="2.5" step="0.1">
     <label>刷新间隔</label>
     <select id="setInterval">
       <option value="15000">15 秒</option>
@@ -450,7 +476,8 @@ let state = {
   timer: null,
   countdownTimer: null,
   source: 'auto',
-  lastGoodFx: 0
+  lastGoodFx: 0,
+  cmbSpread: 2.5
 };
 
 // Load saved settings
@@ -688,7 +715,9 @@ function renderDomesticFast(em) {
   const sign = em.cnyChange >= 0 ? '+' : '';
   el.textContent = `${sign}${em.cnyChangeAbs.toFixed(2)} (${sign}${em.cnyChange.toFixed(2)}%) 上金所`;
   el.className = 'change ' + (em.cnyChange >= 0 ? 'up' : 'down');
-  updateCostDisplay(em.cnyPerG);
+  // 招行报价 + 盈亏：盈亏必须按招行卖出价算，那才是真实能落袋的钱
+  const cmb = renderCmb(em.cnyPerG);
+  updateCostDisplay(cmb.sell);
 }
 
 // 脏点拦截：偏离今开（或前值）超过 3% 的点不写入历史
@@ -741,8 +770,9 @@ function updateUI(data) {
   document.getElementById('platinumPrice').textContent = toCnyPerG(data.platinum);
   document.getElementById('palladiumPrice').textContent = toCnyPerG(data.palladium);
   
-  // Cost comparison
-  updateCostDisplay(data.cnyPerG);
+  // 招行报价 + 盈亏（同上：按卖出价算真实盈亏）
+  const cmb = renderCmb(data.cnyPerG);
+  updateCostDisplay(cmb.sell);
   
   // Source badge
   document.getElementById('sourceBadge').textContent = data.source;
@@ -753,6 +783,19 @@ function updateUI(data) {
     `最后更新: ${now.toLocaleTimeString('zh-CN')} | 刷新间隔: ${state.refreshInterval/1000}秒`;
 }
 
+// 招行黄金账户报价：上金所实盘价 ± 单边点差
+function renderCmb(base) {
+  const sp = state.cmbSpread;
+  const buy = base > 0 ? base + sp : 0;
+  const sell = base > 0 ? base - sp : 0;
+  document.getElementById('cmbBuy').textContent = buy > 0 ? buy.toFixed(2) + ' 元/克' : '--';
+  document.getElementById('cmbSell').textContent = sell > 0 ? sell.toFixed(2) + ' 元/克' : '--';
+  document.getElementById('cmbSpreadShow').textContent = '±' + sp.toFixed(1) + ' 元/克';
+  document.getElementById('cmbRoundTrip').textContent = (sp * 2).toFixed(1) + ' 元/克';
+  return { buy, sell };
+}
+
+// currentPrice 传入的是招行卖出价（可落袋价），不是大盘价
 function updateCostDisplay(currentPrice) {
   if (!currentPrice) return;
   const cost = parseFloat(document.getElementById('myCost').value) || state.myCost;
@@ -918,6 +961,7 @@ function manualRefresh() {
 // ===== Settings =====
 function openSettings() {
   document.getElementById('setCost').value = state.myCost;
+  document.getElementById('setSpread').value = state.cmbSpread;
   document.getElementById('setInterval').value = state.refreshInterval;
   document.getElementById('setSource').value = state.source;
   document.getElementById('settingsPanel').classList.add('show');
@@ -925,6 +969,8 @@ function openSettings() {
 
 function saveSettings() {
   state.myCost = parseFloat(document.getElementById('setCost').value) || 765;
+  const sp = parseFloat(document.getElementById('setSpread').value);
+  state.cmbSpread = (sp >= 0 && sp < 20) ? sp : 2.5;
   state.refreshInterval = parseInt(document.getElementById('setInterval').value) || 30000;
   state.source = document.getElementById('setSource').value;
   

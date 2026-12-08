@@ -1,0 +1,16 @@
+{
+  "basis": "cmbBuy",
+  "cmbSpread": 2.5,
+  "lower": 785,
+  "upper": null,
+  "enabled": true,
+  "dedupHours": 6,
+  "_说明": {
+    "basis": "阈值按哪个口径判断：cmbBuy=招行买入价（你实际抄底要付的价，推荐）；spot=上金所实盘价",
+    "cmbSpread": "招行单边点差（元/克）。当前执行方案为买卖各 2.5 元/克；招行会调整，如与 App 不符请改这里",
+    "lower": "跌破该价格触发抄底提醒，填 null 表示不监控下跌",
+    "upper": "涨破该价格触发提醒，填 null 表示不监控上涨",
+    "enabled": "false 时脚本只诊断数据源可达性，不做任何提醒",
+    "dedupHours": "同一方向触发后多少小时内不重复提醒"
+  }
+}
