@@ -1106,10 +1106,12 @@ function refreshTierView() {
 
 // 读取顺序：本地保存的档位 → 云端 KV → GitHub 文件
 async function loadAlertConfig() {
+  let hadLocal = false;
   try {
     const saved = JSON.parse(localStorage.getItem(CFG_LS_KEY) || 'null');
     if (saved && Array.isArray(saved.levels) && saved.levels.length) {
       applyLevels(saved.levels, saved.repeatMinutes);
+      hadLocal = true;
       refreshTierView();
     }
   } catch (e) {}
@@ -1126,7 +1128,10 @@ async function loadAlertConfig() {
         return;
       }
     }
-  } catch (e) { /* 云端不可达，回退读文件 */ }
+  } catch (e) { /* 云端不可达 */ }
+
+  // 云端也拿不到时：只在本机没存过档位的情况下才用文件值，免得冲掉页面自改的档位
+  if (hadLocal) return;
 
   try {
     const resp = await fetch('alert-config.json?cb=' + Date.now());
