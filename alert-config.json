@@ -1,16 +1,20 @@
 {
   "basis": "cmbBuy",
   "cmbSpread": 2.5,
+  "levels": [770, 765, 760],
   "lower": 770,
   "upper": null,
   "enabled": true,
+  "repeatMinutes": 15,
   "dedupHours": 6,
   "_说明": {
     "basis": "阈值按哪个口径判断：cmbBuy=招行买入价（你实际抄底要付的价，推荐）；spot=上金所实盘价",
     "cmbSpread": "招行单边点差（元/克）。当前执行方案为买卖各 2.5 元/克；招行会调整，如与 App 不符请改这里",
-    "lower": "跌破该价格触发抄底提醒，填 null 表示不监控下跌",
+    "levels": "多档抄底线，从高到低排列。价格跌破哪一档就按哪一档提醒（按已跌破的最深一档算），越深提醒越急。改这里即可，页面和云端同时生效",
+    "lower": "兼容旧版字段（等于 levels 第一档），保留防旧代码读取报错",
     "upper": "涨破该价格触发提醒，填 null 表示不监控上涨",
-    "enabled": "false 时脚本只诊断数据源可达性，不做任何提醒",
-    "dedupHours": "同一方向触发后多少小时内不重复提醒"
+    "enabled": "false 时只诊断数据源可达性，不做任何提醒",
+    "repeatMinutes": "价格跌破阈值但你没点确认时，每隔多少分钟重复提醒一次；价格回升到档位上方 1 元后自动重置",
+    "dedupHours": "旧版字段（仅 GitHub Actions 兜底脚本使用），Cloudflare 主通道已改用 repeatMinutes 机制"
   }
 }
