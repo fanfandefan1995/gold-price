@@ -423,34 +423,6 @@ canvas#sparkline {
 }
 .tier-badge.near { background: rgba(255,193,7,0.15); color: #ffc107; }
 .tier-badge.hit { background: rgba(255,82,82,0.18); color: var(--red); animation: alertPulse 1.2s infinite; }
-.tier-scale { position: relative; height: 62px; margin: 4px 10px 10px; }
-.scale-track {
-  position: absolute; left: 0; right: 0; top: 30px; height: 6px; border-radius: 3px;
-  background: linear-gradient(90deg, rgba(255,215,0,.12), rgba(255,215,0,.35), rgba(255,215,0,.12));
-}
-.scale-tick { position: absolute; top: 30px; width: 2px; height: 6px; margin-left: -1px; background: var(--gold); }
-.scale-tick::before {
-  content: ''; position: absolute; left: -1px; top: -8px; width: 4px; height: 22px;
-  border-radius: 2px; background: var(--gold); opacity: .45;
-}
-.scale-tick .tick-val {
-  position: absolute; top: 14px; left: 50%; transform: translateX(-50%);
-  font-size: .72em; color: var(--gold); opacity: .9; white-space: nowrap;
-}
-.scale-tick.hit::before { background: var(--red); opacity: .85; }
-.scale-tick.hit .tick-val { color: var(--red); }
-.scale-pointer { position: absolute; top: 30px; }
-.scale-pointer .pointer-dot {
-  position: absolute; left: -7px; top: -7px; width: 14px; height: 14px; border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 0 0 3px rgba(255,215,0,.35), 0 0 12px rgba(255,215,0,.8);
-}
-.scale-pointer .pointer-val {
-  position: absolute; top: -26px; left: 0; transform: translateX(-50%);
-  font-size: .78em; font-weight: 700; color: var(--gold); white-space: nowrap;
-}
-.scale-pointer.hit .pointer-dot { background: #ffd7d7; box-shadow: 0 0 0 3px rgba(255,82,82,.35), 0 0 14px rgba(255,82,82,.9); }
-.scale-pointer.hit .pointer-val { color: var(--red); }
 .tier-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .tier-card {
   background: rgba(255,255,255,0.03);
@@ -501,13 +473,12 @@ canvas#sparkline {
   <div class="change" id="cnyChange">--</div>
 </div>
 
-<!-- 抄底档位可视化（档位来自 alert-config.json，实时显示距目标多远） -->
+<!-- 抄底档位（档位可在设置面板自改，并同步到云端） -->
 <div class="tier-panel" id="tierPanel" style="display:none;">
   <div class="tier-head">
     <span class="tier-title">🎯 我的抄底线</span>
     <span class="tier-badge" id="tierBadge">--</span>
   </div>
-  <div class="tier-scale" id="tierScale"></div>
   <div class="tier-cards" id="tierCards"></div>
 </div>
 
@@ -997,15 +968,14 @@ function renderCmb(base) {
   return { buy, sell };
 }
 
-// ===== 抄底档位可视化：刻度尺 + 状态徐章 + 三档卡片 =====
+// ===== 抄底档位：状态徽章 + 三档卡片 =====
 function renderTiers(buyPrice) {
   const panel = document.getElementById('tierPanel');
-  const scale = document.getElementById('tierScale');
   const cards = document.getElementById('tierCards');
   const badge = document.getElementById('tierBadge');
   const mainCard = document.querySelector('.price-main');
   const levels = alertLevels();
-  if (!panel || !scale || !cards || !badge) return;
+  if (!panel || !cards || !badge) return;
   if (!levels.length || !(buyPrice > 0)) { panel.style.display = 'none'; return; }
   panel.style.display = 'block';
 
@@ -1033,15 +1003,6 @@ function renderTiers(buyPrice) {
       : `距第${cn[idx - 1] || idx}档 ${target} 还差 ${gap.toFixed(1)} 元`;
     mainCard.classList.remove('alert-hit');
   }
-
-  // 刻度尺：域自动覆盖档位和当前价，指针总是可见
-  const all = desc.concat([buyPrice]);
-  const lo = Math.min.apply(null, all) - 5;
-  const hi = Math.max.apply(null, all) + 5;
-  const pct = v => ((v - lo) / (hi - lo)) * 100;
-  scale.innerHTML = '<div class="scale-track"></div>' +
-    desc.map(l => `<div class="scale-tick${buyPrice <= l ? ' hit' : ''}" style="left:${pct(l)}%"><span class="tick-val">${l}</span></div>`).join('') +
-    `<div class="scale-pointer${deepestHit != null ? ' hit' : ''}" style="left:${pct(buyPrice)}%"><span class="pointer-dot"></span><span class="pointer-val">${buyPrice.toFixed(1)}</span></div>`;
 
   // 三档卡片：每档一眼看出状态
   cards.innerHTML = desc.map((l, i) => {
