@@ -357,10 +357,11 @@ canvas#sparkline {
   <div class="subtitle">实时黄金价格监控</div>
 </div>
 
-<!-- 到价提醒横幅（触发时显示，点击关闭） -->
+<!-- 到价提醒横幅（触发时显示，点"我知道了"确认，价格回升后自动重置） -->
 <div class="alert-banner" id="priceAlertBanner" onclick="this.classList.remove('show')">
   <span id="priceAlertText">🔔 到价提醒</span>
-  <span style="font-size:0.8em;opacity:0.8;margin-left:8px;">点击关闭</span>
+  <button id="alertAckBtn" onclick="event.stopPropagation();ackAlert()"
+    style="display:inline-block;margin-left:10px;padding:4px 10px;border:1px solid rgba(255,255,255,0.7);border-radius:12px;background:rgba(255,255,255,0.15);color:#fff;font-size:0.85em;">我知道了</button>
 </div>
 
 <div class="status-bar">
@@ -845,9 +846,9 @@ function renderCmb(base) {
   return { buy, sell };
 }
 
-// ===== 到价提醒（与 Actions 共用 alert-config.json 的阈值）=====
-let alertCfg = { lower: null, upper: null };
-let alertArmed = true; // 价格回升到阈值上方 1 元后才重新武装，避免每次刷新都震
+// ===== 到价提醒（与云端 Worker 共用 alert-config.json 的多档阈值）=====
+let alertCfg = { levels: [], lower: null, upper: null };
+let lastAnnouncedLevel = null; // 本次已播报的最深档位；价格回升或确认后重置
 let alertNotifOk = false;
 
 async function loadAlertConfig() {
@@ -856,33 +857,58 @@ async function loadAlertConfig() {
     if (resp.ok) {
       const j = await resp.json();
       alertCfg.lower = j.lower; alertCfg.upper = j.upper;
+      // 多档：优先 levels，兼容旧版单值 lower
+      alertCfg.levels = Array.isArray(j.levels)
+        ? j.levels.filter(x => typeof x === 'number').sort((a, b) => b - a)
+        : (typeof j.lower === 'number' ? [j.lower] : []);
     }
   } catch (e) { /* 拿不到就沿用上次的阈值 */ }
 }
 
+function alertLevels() {
+  return alertCfg.levels.length ? alertCfg.levels : (alertCfg.lower != null ? [alertCfg.lower] : []);
+}
+
+function ackKey(level) { return 'goldAlertAck_' + level; }
+
 function checkAlert(cmbBuy, cmbSell) {
-  const lower = alertCfg.lower;
-  if (!lower || !(cmbBuy > 0)) return;
-  if (cmbBuy <= lower && alertArmed) {
-    alertArmed = false;
-    fireAlert(cmbBuy, cmbSell);
-  } else if (cmbBuy > lower + 1) {
-    alertArmed = true;
+  const levels = alertLevels();
+  if (!levels.length || !(cmbBuy > 0)) return;
+  const hit = levels.filter(l => cmbBuy <= l); // 已跌破的档位
+  if (!hit.length) {
+    // 价格回升到所有档位上方：清除确认标记，下次跌破会重新提醒
+    levels.forEach(l => localStorage.removeItem(ackKey(l)));
+    lastAnnouncedLevel = null;
+    return;
+  }
+  const level = hit[hit.length - 1]; // 最深一档（价格最小）
+  const tier = hit.length;           // 已跌破几档
+  if (level !== lastAnnouncedLevel && !localStorage.getItem(ackKey(level))) {
+    lastAnnouncedLevel = level;
+    fireAlert(cmbBuy, cmbSell, level, tier);
   }
 }
 
-function fireAlert(cmbBuy, cmbSell) {
+// 点"我知道了"：记住该档已确认，价格回升后自动重置
+function ackAlert() {
+  if (lastAnnouncedLevel != null) localStorage.setItem(ackKey(lastAnnouncedLevel), '1');
+  document.getElementById('priceAlertBanner').classList.remove('show');
+}
+
+function fireAlert(cmbBuy, cmbSell, level, tier) {
+  const tierName = ['第一档', '第二档', '第三档', '第四档', '第五档'][(tier || 1) - 1] || ('第' + (tier || 1) + '档');
   document.getElementById('priceAlertText').textContent =
-    '🔔 招行买入价 ' + cmbBuy.toFixed(2) + ' 元/克已到你的抄底线 ' + alertCfg.lower +
+    '🔔 招行买入价 ' + cmbBuy.toFixed(2) + ' 元/克已跌破' + tierName + ' ' + level +
     '（卖出价 ' + cmbSell.toFixed(2) + '）';
   document.getElementById('priceAlertBanner').classList.add('show');
   try { if (navigator.vibrate) navigator.vibrate([300, 150, 300, 150, 300]); } catch (e) {}
   beep();
   if (alertNotifOk) {
     try {
-      new Notification('金价到价提醒', {
-        body: '招行买入价 ' + cmbBuy.toFixed(2) + ' 已到抄底线 ' + alertCfg.lower,
-        tag: 'gold-price-alert'
+      new Notification('金价跌破' + tierName + ' ' + level, {
+        body: '招行买入价 ' + cmbBuy.toFixed(2) + '，卖出价 ' + cmbSell.toFixed(2),
+        tag: 'gold-price-alert',
+        requireInteraction: true
       });
     } catch (e) {}
   }
@@ -922,8 +948,9 @@ document.addEventListener('click', function requestNotif() {
 function testAlert() {
   const buyText = document.getElementById('cmbBuy').textContent;
   const buy = parseFloat(buyText) || 815;
-  alertCfg.lower = alertCfg.lower || 770; // 测试时显示一个明确的基准
-  fireAlert(buy, Math.max(buy - 5, 0));
+  const levels = alertLevels();
+  const lv = levels.length ? levels[0] : 770; // 用第一档演示
+  fireAlert(buy, Math.max(buy - 5, 0), lv, 1);
 }
 
 // currentPrice 传入的是招行卖出价（可落袋价），不是大盘价
