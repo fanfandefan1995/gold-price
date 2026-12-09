@@ -271,6 +271,8 @@ canvas#sparkline {
   background: rgba(0,0,0,0.7);
   z-index: 100;
   padding: 60px 20px 20px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
 }
 .panel.show { display: block; }
 .panel-content {
@@ -283,6 +285,7 @@ canvas#sparkline {
 .panel-content h3 { margin-bottom: 16px; color: var(--gold); }
 .panel-content label { display: block; font-size: 0.85em; color: var(--text-dim); margin-bottom: 4px; }
 .panel-content input[type="number"],
+.panel-content input[type="text"],
 .panel-content select {
   width: 100%;
   padding: 10px;
@@ -326,6 +329,37 @@ canvas#sparkline {
   font-weight: 600;
 }
 .alert-test-btn:active { background: rgba(211,47,47,0.25); }
+
+/* 设置面板里的档位同步区 */
+.set-divider {
+  margin: 18px 0 12px;
+  padding-top: 14px;
+  border-top: 1px solid var(--card-border);
+  font-size: 0.9em;
+  font-weight: 600;
+  color: var(--gold);
+}
+.alert-test-btn.sync {
+  border: 1px solid rgba(212,175,55,0.55);
+  background: rgba(212,175,55,0.14);
+  color: var(--gold);
+}
+.alert-test-btn.ghost {
+  border: 1px solid var(--card-border);
+  background: transparent;
+  color: var(--text-dim);
+  font-weight: 500;
+}
+.cfg-status {
+  font-size: 0.8em;
+  line-height: 1.5;
+  margin-bottom: 12px;
+  min-height: 1em;
+  color: var(--text-dim);
+  word-break: break-all;
+}
+.cfg-status.ok { color: #4caf50; }
+.cfg-status.err { color: #e57373; }
 
 /* 到价提醒横幅 */
 .alert-banner {
@@ -605,6 +639,23 @@ canvas#sparkline {
       <option value="计算">仅国际盘换算（不用上金所）</option>
       <option value="goldprice">仅 goldprice.org（国内多不可达）</option>
     </select>
+
+    <div class="set-divider">🎯 抄底提醒档位</div>
+    <label>抄底线（元/克，可填多档，用逗号分隔）</label>
+    <input type="text" id="setLevels" inputmode="decimal" placeholder="例如 812, 805, 798">
+    <label>跌破未确认时的重复提醒间隔</label>
+    <select id="setRepeat">
+      <option value="2">2 分钟（测试用）</option>
+      <option value="5">5 分钟</option>
+      <option value="10">10 分钟</option>
+      <option value="15">15 分钟（正式推荐）</option>
+      <option value="30">30 分钟</option>
+      <option value="60">60 分钟</option>
+    </select>
+    <button class="alert-test-btn sync" onclick="syncLevels()">☁ 保存档位并同步云端（锁屏推送生效）</button>
+    <button class="alert-test-btn ghost" onclick="resetLevelsToFile()">↺ 恢复为配置文件里的档位</button>
+    <div class="cfg-status" id="cfgStatus"></div>
+
         <button class="alert-test-btn" onclick="testAlert()">🔔 测试提醒效果（横幅+震动+响铃+通知）</button>
     <button class="panel-close" onclick="saveSettings()">保存</button>
   </div>
@@ -1017,23 +1068,138 @@ function renderTiers(buyPrice) {
   window.__lastTierPrice = buyPrice;
 }
 
-// ===== 到价提醒（与云端 Worker 共用 alert-config.json 的多档阈值）=====
+// ===== 到价提醒（档位可在设置面板自改，同步到云端 Worker）=====
+const CFG_API = 'https://gold-alert.goldprice-fan.workers.dev/api/config';
+const CFG_API_KEY = 'cfg-gold-9k2m7x4q';
+const CFG_LS_KEY = 'goldToolLevels';
 let alertCfg = { levels: [], lower: null, upper: null };
+let cfgRepeatMinutes = 2;
 let lastAnnouncedLevel = null; // 本次已播报的最深档位；价格回升或确认后重置
 let alertNotifOk = false;
 
+function normalizeLevels(arr) {
+  return (Array.isArray(arr) ? arr : [])
+    .map(v => parseFloat(v))
+    .filter(v => isFinite(v) && v > 0)
+    .sort((a, b) => b - a);
+}
+
+function applyLevels(levels, repeatMinutes) {
+  alertCfg.levels = normalizeLevels(levels);
+  alertCfg.lower = alertCfg.levels.length ? alertCfg.levels[0] : null;
+  if (repeatMinutes) cfgRepeatMinutes = parseInt(repeatMinutes, 10) || cfgRepeatMinutes;
+}
+
+function persistLevels() {
+  try {
+    localStorage.setItem(CFG_LS_KEY, JSON.stringify({ levels: alertCfg.levels, repeatMinutes: cfgRepeatMinutes }));
+  } catch (e) {}
+}
+
+// 改完档位后立即重画页面上的档位面板，不用等下一次刷新
+function refreshTierView() {
+  const buy = window.__lastTierPrice;
+  if (buy > 0) renderTiers(buy);
+  const el = document.getElementById('setLevels');
+  if (el && alertCfg.levels.length && !el.value) el.value = alertCfg.levels.join(', ');
+}
+
+// 读取顺序：本地保存的档位 → 云端 KV → GitHub 文件
 async function loadAlertConfig() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(CFG_LS_KEY) || 'null');
+    if (saved && Array.isArray(saved.levels) && saved.levels.length) {
+      applyLevels(saved.levels, saved.repeatMinutes);
+      refreshTierView();
+    }
+  } catch (e) {}
+
+  // 和云端对齐（可能在另一台设备上改过）
+  try {
+    const r = await fetch(CFG_API + '?cb=' + Date.now(), { cache: 'no-store' });
+    if (r.ok) {
+      const j = await r.json();
+      if (j && j.ok && j.cfg && Array.isArray(j.cfg.levels) && j.cfg.levels.length) {
+        applyLevels(j.cfg.levels, j.cfg.repeatMinutes);
+        persistLevels();
+        refreshTierView();
+        return;
+      }
+    }
+  } catch (e) { /* 云端不可达，回退读文件 */ }
+
   try {
     const resp = await fetch('alert-config.json?cb=' + Date.now());
     if (resp.ok) {
       const j = await resp.json();
-      alertCfg.lower = j.lower; alertCfg.upper = j.upper;
-      // 多档：优先 levels，兼容旧版单值 lower
-      alertCfg.levels = Array.isArray(j.levels)
-        ? j.levels.filter(x => typeof x === 'number').sort((a, b) => b - a)
-        : (typeof j.lower === 'number' ? [j.lower] : []);
+      alertCfg.upper = j.upper;
+      applyLevels(Array.isArray(j.levels) ? j.levels : (typeof j.lower === 'number' ? [j.lower] : []), j.repeatMinutes);
+      refreshTierView();
     }
   } catch (e) { /* 拿不到就沿用上次的阈值 */ }
+}
+
+// 保存档位：本地立即生效 + 写入云端 KV（云端每分钟的锁屏推送也改用新档位）
+async function syncLevels() {
+  const el = document.getElementById('setLevels');
+  const statusEl = document.getElementById('cfgStatus');
+  const levels = normalizeLevels((el.value || '').split(/[,，\s]+/));
+  if (!levels.length) {
+    statusEl.textContent = '❌ 请先填写至少一个有效价格，例如 812 或 812, 805';
+    statusEl.className = 'cfg-status err';
+    return;
+  }
+  const rpEl = document.getElementById('setRepeat');
+  const repeatMinutes = parseInt(rpEl.value, 10) || 15;
+  statusEl.textContent = '⏳ 正在同步到云端…';
+  statusEl.className = 'cfg-status';
+  try {
+    const r = await fetch(CFG_API, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Cfg-Key': CFG_API_KEY },
+      body: JSON.stringify({ levels, repeatMinutes })
+    });
+    const j = await r.json();
+    if (!r.ok || !j.ok) throw new Error((j && j.error) || ('HTTP ' + r.status));
+    applyLevels(j.cfg.levels, j.cfg.repeatMinutes);
+    persistLevels();
+    el.value = alertCfg.levels.join(', ');
+    refreshTierView();
+    statusEl.textContent = '✅ 已同步：' + alertCfg.levels.join(' / ') + ' 元/克，每 ' + cfgRepeatMinutes + ' 分钟重复提醒（页面与锁屏同时生效）';
+    statusEl.className = 'cfg-status ok';
+  } catch (e) {
+    applyLevels(levels, repeatMinutes);
+    persistLevels();
+    el.value = alertCfg.levels.join(', ');
+    refreshTierView();
+    statusEl.textContent = '⚠ 云端同步失败（' + e.message + '）。页面档位已本地生效，但锁屏推送仍是旧档位，请稍后重试。';
+    statusEl.className = 'cfg-status err';
+  }
+}
+
+// 删掉云端覆盖，回到 GitHub 文件里的档位
+async function resetLevelsToFile() {
+  const statusEl = document.getElementById('cfgStatus');
+  statusEl.textContent = '⏳ 正在恢复…';
+  statusEl.className = 'cfg-status';
+  try {
+    const r = await fetch(CFG_API, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Cfg-Key': CFG_API_KEY },
+      body: JSON.stringify({ reset: true })
+    });
+    const j = await r.json();
+    if (!r.ok || !j.ok) throw new Error((j && j.error) || ('HTTP ' + r.status));
+    try { localStorage.removeItem(CFG_LS_KEY); } catch (e) {}
+    await loadAlertConfig();
+    const el = document.getElementById('setLevels');
+    if (el) el.value = alertCfg.levels.join(', ');
+    statusEl.textContent = '✅ 已恢复为文件配置：' + alertCfg.levels.join(' / ') + ' 元/克';
+    statusEl.className = 'cfg-status ok';
+  } catch (e) {
+    statusEl.textContent = '❌ 恢复失败：' + e.message;
+    statusEl.className = 'cfg-status err';
+  }
 }
 
 function alertLevels() {
@@ -1293,6 +1459,12 @@ function openSettings() {
   document.getElementById('setSpread').value = state.cmbSpread;
   document.getElementById('setInterval').value = state.refreshInterval;
   document.getElementById('setSource').value = state.source;
+  const lvEl = document.getElementById('setLevels');
+  if (lvEl) lvEl.value = alertCfg.levels.join(', ');
+  const rpEl = document.getElementById('setRepeat');
+  if (rpEl) rpEl.value = String(cfgRepeatMinutes);
+  const stEl = document.getElementById('cfgStatus');
+  if (stEl) { stEl.textContent = ''; stEl.className = 'cfg-status'; }
   document.getElementById('settingsPanel').classList.add('show');
 }
 
