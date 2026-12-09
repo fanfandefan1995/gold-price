@@ -518,7 +518,7 @@ canvas#sparkline {
     <span class="cost-value" id="cmbRoundTrip" style="color:var(--text-dim)">--</span>
   </div>
   <div style="font-size:0.72em;color:var(--text-dim);margin-top:6px;line-height:1.5;">
-    由上金所实盘价 ± 点差推算，非招行自有报价；招行会调整点差，如与 App 实际不符请在设置里修改。
+    按招行协议口径推算：参考国际现货金价 × 汇率 ÷ 31.1035 + 2.5（买卖各 2.5 元/克，2026-06-29 起）。协议写明基准是上金所合约价“或”国际现货金价，当前实测与国际盘一致；如与 App 对不上，改上面点差即可。
   </div>
 </div>
 
@@ -593,7 +593,7 @@ canvas#sparkline {
     <h3>设置</h3>
     <label>买入成本（元/克）</label>
     <input type="number" id="setCost" value="765" step="1">
-    <label>招行单边点差（元/克）</label>
+    <label>招行点差（元/克，买卖各 2.5）</label>
     <input type="number" id="setSpread" value="2.5" step="0.1">
     <label>刷新间隔</label>
     <select id="setInterval">
@@ -643,7 +643,7 @@ let state = {
   countdownTimer: null,
   source: 'auto',
   lastGoodFx: 0,
-  cmbSpread: 2.5
+  cmbOffset: 2.5 // 招行买卖各 2.5 元/克（官方口径，2026-06-29 起）
 };
 
 // Load saved settings
@@ -652,6 +652,7 @@ try {
   if (saved) {
     const j = JSON.parse(saved);
     if (j.refreshInterval === 30000) j.refreshInterval = 10000; // 旧默认 30 秒自动升级为新的 10 秒
+    delete j.cmbSpread; // 旧字段名，避免与新字段 cmbOffset 重复
     Object.assign(state, j);
   }
 } catch(e) {}
@@ -868,6 +869,8 @@ function mergeSources(em, intl) {
   } else {
     r.cnyPerG = intl && intl.cnyPerG || 0;
   }
+  // 国际盘换算价单独存一份：招行报价要用它做基准，不能用上金所
+  r.intlPerG = (intl && intl.cnyPerG) || 0;
   // er-api 不可用时，用实盘价与国际价反推汇率（仍优于硬编码）
   if (!r.fx && r.usdPerOz > 0 && r.cnyPerG > 0) {
     r.fx = resolveFx((r.cnyPerG * 31.1035) / r.usdPerOz);
@@ -880,15 +883,13 @@ function mergeSources(em, intl) {
 }
 
 // 首屏快速渲染：只更新国内金价与涨跌，不等国际源
+// 招行报价基准是国际盘，必须等国际源到位再算，否则会先闪一个偏低的值
 function renderDomesticFast(em) {
   document.getElementById('cnyPrice').textContent = em.cnyPerG.toFixed(2);
   const el = document.getElementById('cnyChange');
   const sign = em.cnyChange >= 0 ? '+' : '';
   el.textContent = `${sign}${em.cnyChangeAbs.toFixed(2)} (${sign}${em.cnyChange.toFixed(2)}%) 上金所`;
   el.className = 'change ' + (em.cnyChange >= 0 ? 'up' : 'down');
-  // 招行报价 + 盈亏：盈亏必须按招行卖出价算，那才是真实能落袋的钱
-  const cmb = renderCmb(em.cnyPerG);
-  updateCostDisplay(cmb.sell);
 }
 
 // 脏点拦截：偏离今开（或前值）超过 3% 的点不写入历史
@@ -908,7 +909,7 @@ function updateUI(data) {
 
   // 口径标注：明确区分实盘价与换算价，避免用户对精度产生误预期
   document.getElementById('cnyUnit').textContent = data.cnyPerG > 0
-    ? (data.domesticReal ? 'CNY / g · 上金所 Au99.99 实盘' : 'CNY / g · 国际盘换算（非实盘）')
+    ? (data.domesticReal ? 'CNY / g · 上金所 Au99.99 实盘（招行报价见下方）' : 'CNY / g · 国际盘换算（非实盘）')
     : 'CNY / g · 暂无数据';
   
   const cnyChgEl = document.getElementById('cnyChange');
@@ -941,8 +942,9 @@ function updateUI(data) {
   document.getElementById('platinumPrice').textContent = toCnyPerG(data.platinum);
   document.getElementById('palladiumPrice').textContent = toCnyPerG(data.palladium);
   
-  // 招行报价 + 盈亏（同上：按卖出价算真实盈亏）
-  const cmb = renderCmb(data.cnyPerG);
+  // 招行报价 + 盈亏（基准必须用国际盘换算：招行中间价 = 伦敦金现×汇率/31.1035）
+  const cmbBase = data.intlPerG > 0 ? data.intlPerG : data.cnyPerG;
+  const cmb = renderCmb(cmbBase);
   updateCostDisplay(cmb.sell);
   
   // Source badge
@@ -954,9 +956,9 @@ function updateUI(data) {
     `最后更新: ${now.toLocaleTimeString('zh-CN')} | 刷新间隔: ${state.refreshInterval/1000}秒`;
 }
 
-// 招行黄金账户报价：上金所实盘价 ± 单边点差
+// 招行黄金账户报价：国际盘换算 ± 2.5（官方口径：买卖各 2.5 元/克）
 function renderCmb(base) {
-  const sp = state.cmbSpread;
+  const sp = state.cmbOffset;
   const buy = base > 0 ? base + sp : 0;
   const sell = base > 0 ? base - sp : 0;
   document.getElementById('cmbBuy').textContent = buy > 0 ? buy.toFixed(2) + ' 元/克' : '--';
@@ -1422,7 +1424,7 @@ function manualRefresh() {
 // ===== Settings =====
 function openSettings() {
   document.getElementById('setCost').value = state.myCost;
-  document.getElementById('setSpread').value = state.cmbSpread;
+  document.getElementById('setSpread').value = state.cmbOffset;
   document.getElementById('setInterval').value = state.refreshInterval;
   document.getElementById('setSource').value = state.source;
   const lvEl = document.getElementById('setLevels');
@@ -1437,7 +1439,7 @@ function openSettings() {
 function saveSettings() {
   state.myCost = parseFloat(document.getElementById('setCost').value) || 765;
   const sp = parseFloat(document.getElementById('setSpread').value);
-  state.cmbSpread = (sp >= 0 && sp < 20) ? sp : 2.5;
+  state.cmbOffset = (sp >= 0 && sp < 20) ? sp : 2.5;
   state.refreshInterval = parseInt(document.getElementById('setInterval').value) || 10000;
   state.source = document.getElementById('setSource').value;
   
