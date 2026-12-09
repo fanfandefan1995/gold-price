@@ -595,6 +595,11 @@ canvas#sparkline {
     <input type="number" id="setCost" value="765" step="1">
     <label>招行点差（元/克，买卖各 2.5）</label>
     <input type="number" id="setSpread" value="2.5" step="0.1">
+    <label>招行报价基准（协议允许二者其一，选与 App 对得上的）</label>
+    <select id="setBasis">
+      <option value="intl">国际盘（伦敦金 × 汇率 ÷ 31.1035）</option>
+      <option value="spot">上金所 Au99.99 实盘</option>
+    </select>
     <label>刷新间隔</label>
     <select id="setInterval">
       <option value="10000" selected>10 秒</option>
@@ -623,11 +628,11 @@ canvas#sparkline {
       <option value="30">30 分钟</option>
       <option value="60">60 分钟</option>
     </select>
-    <button class="alert-test-btn sync" onclick="syncLevels()">☁ 保存档位并同步云端（锁屏推送生效）</button>
+    <button class="alert-test-btn sync" onclick="syncLevels()">☁ 保存并同步云端（档位/基准/点差/间隔）</button>
     <button class="alert-test-btn ghost" onclick="resetLevelsToFile()">↺ 恢复为配置文件里的档位</button>
     <div class="cfg-status" id="cfgStatus"></div>
 
-        <button class="alert-test-btn" onclick="testAlert()">🔔 测试提醒效果（横幅+震动+响铃+通知）</button>
+    <button class="alert-test-btn" onclick="testAlert()">🔔 测试提醒效果（横幅+震动+响铃+通知）</button>
     <button class="panel-close" onclick="saveSettings()">保存</button>
   </div>
 </div>
@@ -643,7 +648,8 @@ let state = {
   countdownTimer: null,
   source: 'auto',
   lastGoodFx: 0,
-  cmbOffset: 2.5 // 招行买卖各 2.5 元/克（官方口径，2026-06-29 起）
+  cmbOffset: 2.5, // 招行买卖各 2.5 元/克（官方口径，2026-06-29 起）
+  cmbBasis: 'intl' // 招行报价基准：intl=国际盘换算（默认）, spot=上金所实盘
 };
 
 // Load saved settings
@@ -942,8 +948,10 @@ function updateUI(data) {
   document.getElementById('platinumPrice').textContent = toCnyPerG(data.platinum);
   document.getElementById('palladiumPrice').textContent = toCnyPerG(data.palladium);
   
-  // 招行报价 + 盈亏（基准必须用国际盘换算：招行中间价 = 伦敦金现×汇率/31.1035）
-  const cmbBase = data.intlPerG > 0 ? data.intlPerG : data.cnyPerG;
+  // 招行报价 + 盈亏（基准可自选：国际盘换算 或 上金所实盘，点差按官方 2.5）
+  const cmbBase = state.cmbBasis === 'spot'
+    ? (data.cnyPerG || 0)
+    : (data.intlPerG > 0 ? data.intlPerG : data.cnyPerG);
   const cmb = renderCmb(cmbBase);
   updateCostDisplay(cmb.sell);
   
@@ -1066,7 +1074,6 @@ function refreshTierView() {
   const el = document.getElementById('setLevels');
   if (el && alertCfg.levels.length && !el.value) el.value = alertCfg.levels.join(', ');
 }
-
 // 读取顺序：本地保存的档位 → 云端 KV → GitHub 文件
 async function loadAlertConfig() {
   let hadLocal = false;
@@ -1086,6 +1093,11 @@ async function loadAlertConfig() {
       const j = await r.json();
       if (j && j.ok && j.cfg && Array.isArray(j.cfg.levels) && j.cfg.levels.length) {
         applyLevels(j.cfg.levels, j.cfg.repeatMinutes);
+        // 云端是锁屏推送的依据，基准/点差也以云端为准，避免页面和推送不一致
+        if (j.source === 'kv') {
+          if (j.cfg.judgeSource === 'spot' || j.cfg.judgeSource === 'intl') state.cmbBasis = j.cfg.judgeSource;
+          if (typeof j.cfg.cmbOffset === 'number') state.cmbOffset = j.cfg.cmbOffset;
+        }
         persistLevels();
         refreshTierView();
         return;
@@ -1119,28 +1131,46 @@ async function syncLevels() {
   }
   const rpEl = document.getElementById('setRepeat');
   const repeatMinutes = parseInt(rpEl.value, 10) || 15;
+  // 基准与点差一起提交，保证页面显示和云端锁屏推送用同一套口径
+  const basisEl = document.getElementById('setBasis');
+  const judgeSource = basisEl && basisEl.value === 'spot' ? 'spot' : 'intl';
+  const spEl = document.getElementById('setSpread');
+  const sp = spEl ? parseFloat(spEl.value) : NaN;
+  const cmbOffset = (sp >= 0 && sp < 20) ? sp : state.cmbOffset;
   statusEl.textContent = '⏳ 正在同步到云端…';
   statusEl.className = 'cfg-status';
   try {
     const r = await fetch(CFG_API, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Cfg-Key': CFG_API_KEY },
-      body: JSON.stringify({ levels, repeatMinutes })
+      body: JSON.stringify({ levels, repeatMinutes, judgeSource, cmbOffset })
     });
     const j = await r.json();
     if (!r.ok || !j.ok) throw new Error((j && j.error) || ('HTTP ' + r.status));
     applyLevels(j.cfg.levels, j.cfg.repeatMinutes);
+    state.cmbBasis = j.cfg.judgeSource === 'spot' ? 'spot' : 'intl';
+    if (typeof j.cfg.cmbOffset === 'number') state.cmbOffset = j.cfg.cmbOffset;
     persistLevels();
+    try { localStorage.setItem('goldToolSettings', JSON.stringify(state)); } catch (e) {}
     el.value = alertCfg.levels.join(', ');
+    if (basisEl) basisEl.value = state.cmbBasis;
+    if (spEl) spEl.value = state.cmbOffset;
     refreshTierView();
-    statusEl.textContent = '✅ 已同步：' + alertCfg.levels.join(' / ') + ' 元/克，每 ' + cfgRepeatMinutes + ' 分钟重复提醒（页面与锁屏同时生效）';
+    fetchGoldPrice();
+    statusEl.textContent = '✅ 已同步：' + alertCfg.levels.join(' / ') + ' 元/克，基准 ' +
+      (state.cmbBasis === 'spot' ? '上金所' : '国际盘') + ' + ' + state.cmbOffset +
+      ' 元，每 ' + cfgRepeatMinutes + ' 分钟重复提醒（页面与锁屏同时生效）';
     statusEl.className = 'cfg-status ok';
   } catch (e) {
     applyLevels(levels, repeatMinutes);
+    state.cmbBasis = judgeSource;
+    state.cmbOffset = cmbOffset;
     persistLevels();
+    try { localStorage.setItem('goldToolSettings', JSON.stringify(state)); } catch (e2) {}
     el.value = alertCfg.levels.join(', ');
     refreshTierView();
-    statusEl.textContent = '⚠ 云端同步失败（' + e.message + '）。页面档位已本地生效，但锁屏推送仍是旧档位，请稍后重试。';
+    fetchGoldPrice();
+    statusEl.textContent = '⚠ 云端同步失败（' + e.message + '）。档位/基准已本地生效，但锁屏推送仍是旧设置，请稍后重试。';
     statusEl.className = 'cfg-status err';
   }
 }
@@ -1425,6 +1455,8 @@ function manualRefresh() {
 function openSettings() {
   document.getElementById('setCost').value = state.myCost;
   document.getElementById('setSpread').value = state.cmbOffset;
+  const basisEl = document.getElementById('setBasis');
+  if (basisEl) basisEl.value = state.cmbBasis === 'spot' ? 'spot' : 'intl';
   document.getElementById('setInterval').value = state.refreshInterval;
   document.getElementById('setSource').value = state.source;
   const lvEl = document.getElementById('setLevels');
@@ -1440,6 +1472,8 @@ function saveSettings() {
   state.myCost = parseFloat(document.getElementById('setCost').value) || 765;
   const sp = parseFloat(document.getElementById('setSpread').value);
   state.cmbOffset = (sp >= 0 && sp < 20) ? sp : 2.5;
+  const basisEl = document.getElementById('setBasis');
+  if (basisEl) state.cmbBasis = basisEl.value === 'spot' ? 'spot' : 'intl';
   state.refreshInterval = parseInt(document.getElementById('setInterval').value) || 10000;
   state.source = document.getElementById('setSource').value;
   
