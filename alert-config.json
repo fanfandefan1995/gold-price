@@ -1,11 +1,11 @@
 {
   "basis": "cmbBuy",
   "cmbSpread": 2.5,
-  "levels": [812],
-  "lower": 812,
+  "levels": [770, 765, 760],
+  "lower": 770,
   "upper": null,
   "enabled": true,
-  "repeatMinutes": 2,
+  "repeatMinutes": 15,
   "dedupHours": 6,
   "_说明": {
     "basis": "阈值按哪个口径判断：cmbBuy=招行买入价（你实际抄底要付的价，推荐）；spot=上金所实盘价",
