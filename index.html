@@ -492,8 +492,9 @@ canvas#sparkline {
     <input type="number" id="setSpread" value="2.5" step="0.1">
     <label>刷新间隔</label>
     <select id="setInterval">
+      <option value="10000" selected>10 秒</option>
       <option value="15000">15 秒</option>
-      <option value="30000" selected>30 秒</option>
+      <option value="30000">30 秒</option>
       <option value="60000">1 分钟</option>
       <option value="120000">2 分钟</option>
       <option value="300000">5 分钟</option>
@@ -512,9 +513,9 @@ canvas#sparkline {
 <script>
 // ===== State =====
 let state = {
-  refreshInterval: 30000,
+  refreshInterval: 10000,
   myCost: 765,
-  countdown: 30,
+  countdown: 10,
   priceHistory: [],
   timer: null,
   countdownTimer: null,
@@ -526,7 +527,11 @@ let state = {
 // Load saved settings
 try {
   const saved = localStorage.getItem('goldToolSettings');
-  if (saved) Object.assign(state, JSON.parse(saved));
+  if (saved) {
+    const j = JSON.parse(saved);
+    if (j.refreshInterval === 30000) j.refreshInterval = 10000; // 旧默认 30 秒自动升级为新的 10 秒
+    Object.assign(state, j);
+  }
 } catch(e) {}
 
 // ===== Price History (localStorage 按天持久化) =====
@@ -1097,7 +1102,7 @@ function saveSettings() {
   state.myCost = parseFloat(document.getElementById('setCost').value) || 765;
   const sp = parseFloat(document.getElementById('setSpread').value);
   state.cmbSpread = (sp >= 0 && sp < 20) ? sp : 2.5;
-  state.refreshInterval = parseInt(document.getElementById('setInterval').value) || 30000;
+  state.refreshInterval = parseInt(document.getElementById('setInterval').value) || 10000;
   state.source = document.getElementById('setSource').value;
   
   document.getElementById('myCost').value = state.myCost;
