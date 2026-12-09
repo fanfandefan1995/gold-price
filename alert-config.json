@@ -1,8 +1,8 @@
 {
   "basis": "cmbBuy",
   "cmbSpread": 2.5,
-  "levels": [812],
-  "lower": 812,
+  "levels": [811],
+  "lower": 811,
   "upper": null,
   "enabled": true,
   "repeatMinutes": 2,
