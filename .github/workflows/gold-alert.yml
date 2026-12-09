@@ -2,10 +2,8 @@ name: 金价到价提醒
 
 on:
   schedule:
-    # 每 5 分钟一次（GitHub 允许的最快频率）。高负载时可能延迟到 10~15 分钟，
-    # 所以抄底主提醒靠页面内到价提醒，这里只是兜底
-    - cron: '*/5 * * * *'
-    # 每周一 12:04（北京时间）跑一次保活检查，见文件末尾 keepalive job
+    # 分钟级到价提醒已迁移到 Cloudflare Worker（每 1 分钟，见 cloudflare-worker/），
+    # 这里只保留每周保活检查：GitHub 会在仓库 60 天无提交时停用全部定时任务
     - cron: '0 4 * * 1'
   workflow_dispatch: {}
   push:
@@ -21,7 +19,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # 提醒已由 Cloudflare Worker 每分钟执行；这里仅在手动触发或改了配置时跑一次，
+  # 用作验证/调试入口。定时触发（每周保活）不会再跑它
   alert:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
