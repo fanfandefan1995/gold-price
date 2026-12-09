@@ -959,6 +959,9 @@ function renderTiers(buyPrice) {
   panel.style.display = 'block';
 
   const desc = levels.slice().sort((a, b) => b - a); // 高→低，第一个是最近的目标
+  // 标题带上判断口径，避免与顶部大字（国际盘换算）混淆
+  const titleEl = document.querySelector('.tier-title');
+  if (titleEl) titleEl.textContent = `🎯 抄底线（按招行买入 ${buyPrice.toFixed(1)} 判断）`;
   const hit = desc.filter(l => buyPrice <= l); // 已跌破的档位
   const deepestHit = hit.length ? hit[hit.length - 1] : null;
   const cn = ['一', '二', '三', '四', '五'];
@@ -971,7 +974,7 @@ function renderTiers(buyPrice) {
     mainCard.classList.add('alert-hit');
   } else {
     const target = desc[0];
-    const gap = target - buyPrice;
+    const gap = buyPrice - target; // 距档位还需下跌多少，恒为正数
     const idx = desc.indexOf(target) + 1;
     badge.className = 'tier-badge' + (gap <= 3 ? ' near' : '');
     badge.textContent = gap <= 3
@@ -997,7 +1000,7 @@ function renderTiers(buyPrice) {
       cls = ' hit';
       state = `已跌破 · 低 ${(l - buyPrice).toFixed(1)} 元`;
     } else {
-      const gap = l - buyPrice;
+      const gap = buyPrice - l;
       cls = gap <= 3 ? ' near' : '';
       state = gap <= 3 ? `仅差 ${gap.toFixed(1)} 元` : `还差 ${gap.toFixed(1)} 元`;
     }
