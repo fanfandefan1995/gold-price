@@ -360,6 +360,12 @@ canvas#sparkline {
 }
 .cfg-status.ok { color: #4caf50; }
 .cfg-status.err { color: #e57373; }
+.cfg-last {
+  font-size: 0.75em;
+  color: var(--text-dim);
+  margin-bottom: 12px;
+  word-break: break-all;
+}
 
 /* 到价提醒横幅 */
 .alert-banner {
@@ -631,6 +637,7 @@ canvas#sparkline {
     <button class="alert-test-btn sync" onclick="syncLevels()">☁ 保存并同步云端（档位/基准/点差/间隔）</button>
     <button class="alert-test-btn ghost" onclick="resetLevelsToFile()">↺ 恢复为配置文件里的档位</button>
     <div class="cfg-status" id="cfgStatus"></div>
+    <div class="cfg-last" id="cfgLast"></div>
 
     <button class="alert-test-btn" onclick="testAlert()">🔔 测试提醒效果（横幅+震动+响铃+通知）</button>
     <button class="panel-close" onclick="saveSettings()">保存</button>
@@ -1043,6 +1050,10 @@ function renderTiers(buyPrice) {
 const CFG_API = 'https://gold-alert.goldprice-fan.workers.dev/api/config';
 const CFG_API_KEY = 'cfg-gold-9k2m7x4q';
 const CFG_LS_KEY = 'goldToolLevels';
+// 备用配置通道：直连 Worker 失败时发到这里，Worker 每分钟读一次写进 KV
+const CFG_NTFY_TOPIC = 'gold-cfg-9k2m7x4q';
+const CFG_NTFY_URL = 'https://ntfy.sh/' + CFG_NTFY_TOPIC;
+const CFG_SYNC_LS = 'goldCfgSyncedAt';
 let alertCfg = { levels: [], lower: null, upper: null };
 let cfgRepeatMinutes = 2;
 let lastAnnouncedLevel = null; // 本次已播报的最深档位；价格回升或确认后重置
@@ -1065,6 +1076,65 @@ function persistLevels() {
   try {
     localStorage.setItem(CFG_LS_KEY, JSON.stringify({ levels: alertCfg.levels, repeatMinutes: cfgRepeatMinutes }));
   } catch (e) {}
+}
+
+// ===== 配置同步状态（展示“上次成功同步时间”）=====
+function markCfgSynced(mode) {
+  try {
+    localStorage.setItem(CFG_SYNC_LS, JSON.stringify({ at: Date.now(), mode }));
+  } catch (e) {}
+  showCfgLast();
+}
+
+function showCfgLast() {
+  const el = document.getElementById('cfgLast');
+  if (!el) return;
+  let rec = null;
+  try { rec = JSON.parse(localStorage.getItem(CFG_SYNC_LS) || 'null'); } catch (e) {}
+  if (!rec || !rec.at) {
+    el.textContent = '尚未成功同步过（云端可能还是旧档位）';
+    return;
+  }
+  const d = new Date(rec.at);
+  const pad = n => (n < 10 ? '0' + n : '' + n);
+  const when = (d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  const how = rec.mode === 'ntfy' ? '备用通道（1 分钟内生效）' : '直连云端（立即生效）';
+  el.textContent = '上次成功同步：' + when + '，' + how;
+}
+
+// 直连 Worker 写配置：国内 workers.dev 时通时不通，失败自动重试 3 次
+async function postCfgDirect(payload, tries = 3) {
+  let lastErr = null;
+  for (let i = 0; i < tries; i++) {
+    try {
+      const r = await fetch(CFG_API, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Cfg-Key': CFG_API_KEY },
+        body: JSON.stringify(payload)
+      });
+      const j = await r.json();
+      if (!r.ok || !j.ok) throw new Error((j && j.error) || ('HTTP ' + r.status));
+      return j;
+    } catch (e) {
+      lastErr = e;
+      if (i < tries - 1) await new Promise(res => setTimeout(res, 800 * (i + 1)));
+    }
+  }
+  throw lastErr || new Error('网络不可达');
+}
+
+// 备用通道：把配置发到 ntfy 频道（body 用 text/plain，避开 CORS 预检）
+async function pushCfgToNtfy(payload) {
+  try {
+    const r = await fetch(CFG_NTFY_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+      body: JSON.stringify(payload)
+    });
+    return r.ok;
+  } catch (e) {
+    return false;
+  }
 }
 
 // 改完档位后立即重画页面上的档位面板，不用等下一次刷新
@@ -1119,7 +1189,7 @@ async function loadAlertConfig() {
   } catch (e) { /* 拿不到就沿用上次的阈值 */ }
 }
 
-// 保存档位：本地立即生效 + 写入云端 KV（云端每分钟的锁屏推送也改用新档位）
+// 保存档位：本地立即生效 → 直连云端 KV（失败自动改走 ntfy 备用通道）
 async function syncLevels() {
   const el = document.getElementById('setLevels');
   const statusEl = document.getElementById('cfgStatus');
@@ -1137,40 +1207,52 @@ async function syncLevels() {
   const spEl = document.getElementById('setSpread');
   const sp = spEl ? parseFloat(spEl.value) : NaN;
   const cmbOffset = (sp >= 0 && sp < 20) ? sp : state.cmbOffset;
-  statusEl.textContent = '⏳ 正在同步到云端…';
+  const payload = { k: CFG_API_KEY, levels, repeatMinutes, judgeSource, cmbOffset, updatedAt: Date.now() };
+
+  statusEl.textContent = '⏳ 正在同步到云端…（直连不通会自动走备用通道）';
   statusEl.className = 'cfg-status';
+
+  // 先把本地生效，云端失败也不影响页面提醒
+  applyLevels(levels, repeatMinutes);
+  state.cmbBasis = judgeSource;
+  state.cmbOffset = cmbOffset;
+  persistLevels();
+  try { localStorage.setItem('goldToolSettings', JSON.stringify(state)); } catch (e) {}
+  el.value = alertCfg.levels.join(', ');
+  if (basisEl) basisEl.value = state.cmbBasis;
+  if (spEl) spEl.value = state.cmbOffset;
+  refreshTierView();
+  fetchGoldPrice();
+
+  const summary = alertCfg.levels.join(' / ') + ' 元/克，基准 ' +
+    (state.cmbBasis === 'spot' ? '上金所' : '国际盘') + ' + ' + state.cmbOffset +
+    ' 元，每 ' + cfgRepeatMinutes + ' 分钟重复提醒';
+
+  let directErr = null;
   try {
-    const r = await fetch(CFG_API, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Cfg-Key': CFG_API_KEY },
-      body: JSON.stringify({ levels, repeatMinutes, judgeSource, cmbOffset })
-    });
-    const j = await r.json();
-    if (!r.ok || !j.ok) throw new Error((j && j.error) || ('HTTP ' + r.status));
-    applyLevels(j.cfg.levels, j.cfg.repeatMinutes);
-    state.cmbBasis = j.cfg.judgeSource === 'spot' ? 'spot' : 'intl';
-    if (typeof j.cfg.cmbOffset === 'number') state.cmbOffset = j.cfg.cmbOffset;
-    persistLevels();
-    try { localStorage.setItem('goldToolSettings', JSON.stringify(state)); } catch (e) {}
-    el.value = alertCfg.levels.join(', ');
-    if (basisEl) basisEl.value = state.cmbBasis;
-    if (spEl) spEl.value = state.cmbOffset;
-    refreshTierView();
-    fetchGoldPrice();
-    statusEl.textContent = '✅ 已同步：' + alertCfg.levels.join(' / ') + ' 元/克，基准 ' +
-      (state.cmbBasis === 'spot' ? '上金所' : '国际盘') + ' + ' + state.cmbOffset +
-      ' 元，每 ' + cfgRepeatMinutes + ' 分钟重复提醒（页面与锁屏同时生效）';
+    const j = await postCfgDirect(payload);
+    if (j && j.cfg && Array.isArray(j.cfg.levels) && j.cfg.levels.length) {
+      applyLevels(j.cfg.levels, j.cfg.repeatMinutes);
+      refreshTierView();
+    }
+    markCfgSynced('direct');
+    statusEl.textContent = '✅ 已同步：' + summary + '（页面与锁屏同时生效）';
     statusEl.className = 'cfg-status ok';
+    return;
   } catch (e) {
-    applyLevels(levels, repeatMinutes);
-    state.cmbBasis = judgeSource;
-    state.cmbOffset = cmbOffset;
-    persistLevels();
-    try { localStorage.setItem('goldToolSettings', JSON.stringify(state)); } catch (e2) {}
-    el.value = alertCfg.levels.join(', ');
-    refreshTierView();
-    fetchGoldPrice();
-    statusEl.textContent = '⚠ 云端同步失败（' + e.message + '）。档位/基准已本地生效，但锁屏推送仍是旧设置，请稍后重试。';
+    directErr = e;
+  }
+
+  // 直连 Cloudflare 不通 → 发到 ntfy，Worker 每分钟读取后写进 KV
+  const ntfyOk = await pushCfgToNtfy(payload);
+  if (ntfyOk) {
+    markCfgSynced('ntfy');
+    statusEl.textContent = '⏳ 直连 Cloudflare 不通（' + directErr.message +
+      '），已改走备用通道提交。1 分钟内锁屏推送会换成新档位，不用重试。';
+    statusEl.className = 'cfg-status ok';
+  } else {
+    statusEl.textContent = '❌ 两条通道都不通（' + directErr.message +
+      '）。页面提醒已按新档位生效，但锁屏推送还是旧设置。请切换 WiFi/流量后再点一次同步。';
     statusEl.className = 'cfg-status err';
   }
 }
@@ -1181,13 +1263,7 @@ async function resetLevelsToFile() {
   statusEl.textContent = '⏳ 正在恢复…';
   statusEl.className = 'cfg-status';
   try {
-    const r = await fetch(CFG_API, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Cfg-Key': CFG_API_KEY },
-      body: JSON.stringify({ reset: true })
-    });
-    const j = await r.json();
-    if (!r.ok || !j.ok) throw new Error((j && j.error) || ('HTTP ' + r.status));
+    await postCfgDirect({ reset: true });
     try { localStorage.removeItem(CFG_LS_KEY); } catch (e) {}
     await loadAlertConfig();
     const el = document.getElementById('setLevels');
@@ -1465,6 +1541,7 @@ function openSettings() {
   if (rpEl) rpEl.value = String(cfgRepeatMinutes);
   const stEl = document.getElementById('cfgStatus');
   if (stEl) { stEl.textContent = ''; stEl.className = 'cfg-status'; }
+  showCfgLast();
   document.getElementById('settingsPanel').classList.add('show');
 }
 
