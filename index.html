@@ -371,9 +371,16 @@ canvas#sparkline {
   font-size: 0.68em;
   color: var(--text-dim);
   opacity: .75;
+  margin-bottom: 6px;
+  word-break: break-all;
+}
+.cfg-cloud {
+  font-size: 0.75em;
+  color: var(--text-dim);
   margin-bottom: 12px;
   word-break: break-all;
 }
+.cfg-cloud.warn { color: #ffb74d; }
 
 /* 到价提醒横幅 */
 .alert-banner {
@@ -646,6 +653,7 @@ canvas#sparkline {
     <button class="alert-test-btn ghost" onclick="resetLevelsToFile()">↺ 恢复为配置文件里的档位</button>
     <div class="cfg-status" id="cfgStatus"></div>
     <div class="cfg-last" id="cfgLast"></div>
+    <div class="cfg-cloud" id="cfgCloud"></div>
     <div class="cfg-ver" id="cfgVer"></div>
 
     <button class="alert-test-btn" onclick="testAlert()">🔔 测试提醒效果（横幅+震动+响铃+通知）</button>
@@ -1119,6 +1127,125 @@ function fillCfgVer() {
   el.textContent = '页面版本 ' + PAGE_VER + '（最坏约 20 秒必有结果）';
 }
 
+// ===== 云端回执校验：不看“请求发出去没”，只看“云端真的变成新档位没” =====
+let cloudCfgCache = null;
+
+async function getCloudCfg(ms = 6000) {
+  try {
+    const r = await fetchT(CFG_API + '?cb=' + Date.now(), { cache: 'no-store' }, ms);
+    if (!r.ok) return null;
+    const j = await r.json();
+    return (j && j.ok && j.cfg) ? j.cfg : null;
+  } catch (e) { return null; }
+}
+
+function sameLevels(a, b) {
+  const x = normalizeLevels(a).join(',');
+  const y = normalizeLevels(b).join(',');
+  return !!x && x === y;
+}
+
+function fmtTs(ts) {
+  if (!ts) return '时间未知';
+  const d = new Date(ts);
+  const pad = n => (n < 10 ? '0' + n : '' + n);
+  return (d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+}
+
+// 把“云端到底是几档”写在面板里，跟页面档位并排对比。
+// 这一行就是用户唯一能核对“锁屏到底按多少判断”的地方。
+function renderCloudCfg(cfg) {
+  if (cfg) cloudCfgCache = cfg;
+  const el = document.getElementById('cfgCloud');
+  if (!el) return;
+  const c = cloudCfgCache;
+  if (!c || !Array.isArray(c.levels) || !c.levels.length) {
+    el.textContent = '云端：没读到（锁屏推送是否生效无法确认）';
+    el.className = 'cfg-cloud warn';
+    return;
+  }
+  const mine = normalizeLevels(alertCfg.levels).join(' / ');
+  const cloud = normalizeLevels(c.levels).join(' / ');
+  const same = sameLevels(c.levels, alertCfg.levels);
+  el.textContent = '云端档位：' + cloud + ' 元/克（' + fmtTs(c.updatedAt) + ' 更新）' +
+    (same ? '　✅ 与页面一致，锁屏按此判断'
+          : '　⚠ 与页面（' + mine + '）不一致，锁屏仍按云端这个值判断');
+  el.className = 'cfg-cloud' + (same ? '' : ' warn');
+}
+
+// 直连 workers.dev 完全不通时，连“回读核对”也做不了。
+// 退一步直接查 ntfy 频道，确认那条配置真的发出去了（Cloudflare 侧每分钟必然拉到）。
+async function ntfyDelivered(payload) {
+  try {
+    const r = await fetchT(CFG_NTFY_URL + '/json?poll=1&since=5m', {}, 6000);
+    if (!r.ok) return false;
+    const txt = await r.text();
+    const want = normalizeLevels(payload.levels).join(',');
+    for (const line of txt.split('\n')) {
+      if (!line.trim()) continue;
+      let ev; try { ev = JSON.parse(line); } catch (e) { continue; }
+      if (ev.event !== 'message' || !ev.message) continue;
+      let p; try { p = JSON.parse(ev.message); } catch (e) { continue; }
+      if (!p || p.k !== CFG_API_KEY) continue;
+      if (normalizeLevels(p.levels).join(',') !== want) continue;
+      if (payload.updatedAt && p.updatedAt !== payload.updatedAt) continue;
+      return true;
+    }
+  } catch (e) { /* 备用通道也读不到 */ }
+  return false;
+}
+
+// 提交后反复回读云端，直到确认换成新档位（或超时给结论）。不阻塞按钮，后台跑。
+async function confirmCfgInBackground(payload, statusEl, viaText, mode, repushFn) {
+  const levels = payload.levels;
+  const sinceTs = payload.updatedAt;
+  const t0 = Date.now();
+  const maxMs = 100000;
+  let repushed = false;
+  let everReadCloud = false;
+  while (Date.now() - t0 < maxMs) {
+    const c = await getCloudCfg();
+    if (c) everReadCloud = true;
+    if (c && sameLevels(c.levels, levels) && (!sinceTs || (c.updatedAt || 0) >= sinceTs - 5000)) {
+      renderCloudCfg(c);
+      markCfgSynced(mode || 'direct');
+      statusEl.textContent = '✅ 已确认云端生效：档位 ' + normalizeLevels(c.levels).join(' / ') +
+        '（' + fmtTs(c.updatedAt) + ' 更新），锁屏按此判断。';
+      statusEl.className = 'cfg-status ok';
+      return true;
+    }
+    if (c) renderCloudCfg(c);
+
+    const passed = Date.now() - t0;
+    if (!repushed && passed > 40000) {
+      repushed = true;
+      // 情况一：云端一直读不到（← 这台手机压根连不上 workers.dev）
+      // → 直接查 ntfy 频道，能查到这条消息就说明已经送达，剩下的交给 Cloudflare 侧每分钟合并
+      if (!everReadCloud && mode === 'ntfy') {
+        const delivered = await ntfyDelivered(payload);
+        if (delivered) {
+          markCfgSynced('ntfy');
+          statusEl.textContent = '✅ 已送达备用通道（档位 ' + normalizeLevels(levels).join(' / ') +
+            '）。这台手机连不上 Cloudflare，查不了云端回执，但锁屏推送会在 1 分钟内自动换成新档位。';
+          statusEl.className = 'cfg-status ok';
+          return true;
+        }
+      }
+      // 情况二：能读云端但值没变 → 可能消息丢了/还没被拉，再发一遍
+      if (typeof repushFn === 'function') repushFn();
+    }
+
+    const left = Math.max(0, Math.round((maxMs - passed) / 1000));
+    statusEl.textContent = '⏳ ' + viaText + '，正在核对云端是否真的换成新档位（还剩 ' + left + ' 秒，不用重试）…';
+    statusEl.className = 'cfg-status';
+    await new Promise(r => setTimeout(r, 10000));
+  }
+  statusEl.textContent = '⚠ 已提交但 100 秒内没核对到云端更新（已自动重发一次）。锁屏大概率仍按旧档位判断。'
+    + '请切到流量后点一次同步；若仍不行，把这一行文案发我。';
+  statusEl.className = 'cfg-status err';
+  return false;
+}
+
 // 带硬超时的 fetch：网络挂起时不再无限等待（否则按钮会一直卡在“同步中”）
 function fetchT(url, opts = {}, ms = 6000) {
   const ctrl = new AbortController();
@@ -1193,6 +1320,7 @@ async function loadAlertConfig() {
           if (j.cfg.judgeSource === 'spot' || j.cfg.judgeSource === 'intl') state.cmbBasis = j.cfg.judgeSource;
           if (typeof j.cfg.cmbOffset === 'number') state.cmbOffset = j.cfg.cmbOffset;
         }
+        renderCloudCfg(j.cfg);
         persistLevels();
         refreshTierView();
         return;
@@ -1262,13 +1390,19 @@ async function syncLevels() {
     let directErr = null;
     try {
       const j = await postCfgDirect(payload);
-      if (j && j.cfg && Array.isArray(j.cfg.levels) && j.cfg.levels.length) {
-        applyLevels(j.cfg.levels, j.cfg.repeatMinutes);
-        refreshTierView();
+      const got = (j && j.cfg && Array.isArray(j.cfg.levels) && j.cfg.levels.length) ? j.cfg : null;
+      if (got) { applyLevels(got.levels, got.repeatMinutes); renderCloudCfg(got); refreshTierView(); }
+      // 判定标准不是“请求返回 200”，而是“回读到云端档位 == 我刚设的值”
+      if (got && sameLevels(got.levels, levels)) {
+        markCfgSynced('direct');
+        statusEl.textContent = '✅ 已同步并核对：' + summary + '（页面与锁屏同时生效）';
+        statusEl.className = 'cfg-status ok';
+      } else {
+        statusEl.textContent = '⏳ 云端已接收，但回读到的是 ' +
+          (got ? normalizeLevels(got.levels).join(' / ') : '未知') + '，正在核对…';
+        statusEl.className = 'cfg-status';
+        confirmCfgInBackground(payload, statusEl, '直连已提交', 'direct');
       }
-      markCfgSynced('direct');
-      statusEl.textContent = '✅ 已同步：' + summary + '（页面与锁屏同时生效）';
-      statusEl.className = 'cfg-status ok';
       return;
     } catch (e) {
       directErr = e;
@@ -1278,10 +1412,11 @@ async function syncLevels() {
     // 直连 Cloudflare 不通 → 发到 ntfy，Worker 每分钟读取后写进 KV
     const ntfyOk = await pushCfgToNtfy(payload);
     if (ntfyOk) {
-      markCfgSynced('ntfy');
-      statusEl.textContent = '⏳ 直连 Cloudflare 不通（' + directErr.message +
-        '），已改走备用通道提交。1 分钟内锁屏推送会换成新档位，不用重试。';
-      statusEl.className = 'cfg-status ok';
+      // 先不写“同步成功”，发出去不等于生效；回读到才算
+      statusEl.textContent = '⏳ 直连不通（' + directErr.message + '），已交备用通道，正在核对云端是否真的换成新档位…';
+      statusEl.className = 'cfg-status';
+      confirmCfgInBackground(payload, statusEl, '备用通道已提交', 'ntfy',
+        () => pushCfgToNtfy(payload));
     } else {
       statusEl.textContent = '❌ 两条通道都不通（' + directErr.message +
         '）。页面提醒已按新档位生效，但锁屏推送还是旧设置。请切换 WiFi/流量后再点一次同步。';
@@ -1292,7 +1427,7 @@ async function syncLevels() {
   }
 }
 
-// 删掉云端覆盖，回到 GitHub 文件里的档位
+// 删掉云端覆盖，回到 GitHub 文件里的档位（只在直连可用时能改云端）
 async function resetLevelsToFile() {
   const statusEl = document.getElementById('cfgStatus');
   statusEl.textContent = '⏳ 正在恢复…';
@@ -1306,7 +1441,8 @@ async function resetLevelsToFile() {
     statusEl.textContent = '✅ 已恢复为文件配置：' + alertCfg.levels.join(' / ') + ' 元/克';
     statusEl.className = 'cfg-status ok';
   } catch (e) {
-    statusEl.textContent = '❌ 恢复失败：' + e.message;
+    statusEl.textContent = '❌ 恢复失败（' + e.message + '）：这一步必须直连云端，备用通道不支持删除配置。'
+      + '请切到流量后重试，或直接在上面重新填档位并点同步。';
     statusEl.className = 'cfg-status err';
   }
 }
@@ -1578,7 +1714,10 @@ function openSettings() {
   if (stEl) { stEl.textContent = ''; stEl.className = 'cfg-status'; }
   showCfgLast();
   fillCfgVer();
+  renderCloudCfg(null);
   document.getElementById('settingsPanel').classList.add('show');
+  // 打开面板就重新核一次云端，确保“云端档位”这一行是最新的，不是上次缓存的
+  getCloudCfg(5000).then(c => { if (c) renderCloudCfg(c); });
 }
 
 function saveSettings() {
@@ -1589,19 +1728,43 @@ function saveSettings() {
   if (basisEl) state.cmbBasis = basisEl.value === 'spot' ? 'spot' : 'intl';
   state.refreshInterval = parseInt(document.getElementById('setInterval').value) || 10000;
   state.source = document.getElementById('setSource').value;
-  
+
+  // 档位：以前这里根本没读过 setLevels，改完点“保存”等于白改，下次打开又变回去
+  const lvEl = document.getElementById('setLevels');
+  let levelsChanged = false;
+  if (lvEl) {
+    const want = normalizeLevels((lvEl.value || '').split(/[,，\s]+/));
+    if (want.length && !sameLevels(want, alertCfg.levels)) {
+      levelsChanged = true;
+      applyLevels(want, cfgRepeatMinutes);
+      persistLevels();
+      refreshTierView();
+    }
+  }
+
   document.getElementById('myCost').value = state.myCost;
-  
+
   try { localStorage.setItem('goldToolSettings', JSON.stringify(state)); } catch(e) {}
-  
+
+  // 档位变了就必须让云端一起变，否则页面和锁屏会各用一套档位（不关面板，让用户看到回执）
+  if (levelsChanged) {
+    const stEl = document.getElementById('cfgStatus');
+    if (stEl) {
+      stEl.textContent = '⏳ 档位已改，正在同步云端…（看到 ✅ 后可以关面板）';
+      stEl.className = 'cfg-status';
+    }
+    syncLevels();
+    return;
+  }
+
   document.getElementById('settingsPanel').classList.remove('show');
   startAutoRefresh();
   fetchGoldPrice();
 }
 
-// Close panel on background click
+// Close panel on background click（也要保存，否则改完档位直接点空白＝白改）
 document.getElementById('settingsPanel').addEventListener('click', function(e) {
-  if (e.target === this) this.classList.remove('show');
+  if (e.target === this) saveSettings();
 });
 
 // Cost input live update
