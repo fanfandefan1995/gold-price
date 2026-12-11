@@ -654,6 +654,7 @@ canvas#sparkline {
     <div class="cfg-status" id="cfgStatus"></div>
     <div class="cfg-last" id="cfgLast"></div>
     <div class="cfg-cloud" id="cfgCloud"></div>
+    <div class="cfg-cloud" id="cfgHeart"></div>
     <div class="cfg-ver" id="cfgVer"></div>
 
     <button class="alert-test-btn" onclick="testAlert()">🔔 测试提醒效果（横幅+震动+响铃+通知）</button>
@@ -1130,12 +1131,14 @@ function fillCfgVer() {
 // ===== 云端回执校验：不看“请求发出去没”，只看“云端真的变成新档位没” =====
 let cloudCfgCache = null;
 let cloudNoteOverride = '';
+let cloudHb = null;
 
 async function getCloudCfg(ms = 6000) {
   try {
     const r = await fetchT(CFG_API + '?cb=' + Date.now(), { cache: 'no-store' }, ms);
     if (!r.ok) return null;
     const j = await r.json();
+    if (j && j.hb) { cloudHb = j.hb; renderHeart(); }
     return (j && j.ok && j.cfg) ? j.cfg : null;
   } catch (e) { return null; }
 }
@@ -1173,6 +1176,24 @@ function renderCloudCfg(cfg) {
     (same ? '　✅ 与页面一致，锁屏按此判断'
           : '　⚠ 与页面（' + mine + '）不一致，锁屏仍按云端这个值判断');
   el.className = 'cfg-cloud' + (same ? '' : ' warn');
+}
+
+// 打卡行：Cloudflare 每分钟该写一次心跳。超过 5 分钟没写，就是“保安没来”。
+function renderHeart() {
+  const el = document.getElementById('cfgHeart');
+  if (!el) return;
+  if (!cloudHb || !cloudHb.at) {
+    el.textContent = '保安打卡：没读到记录（可能还没跑过）';
+    el.className = 'cfg-cloud warn';
+    return;
+  }
+  const mins = Math.floor((Date.now() - cloudHb.at) / 60000);
+  const fresh = mins <= 5;
+  el.textContent = '保安打卡：' + fmtTs(cloudHb.at) +
+    '（' + (mins <= 0 ? '刚刚' : mins + ' 分钟前') + '）' +
+    '，判定价 ' + cloudHb.price + '，档位 ' + normalizeLevels(cloudHb.levels).join(' / ') +
+    (fresh ? '' : '　⚠ 超过 5 分钟没打卡，定时任务可能没在跑');
+  el.className = 'cfg-cloud' + (fresh ? '' : ' warn');
 }
 
 // 直连 workers.dev 完全不通时，连“回读核对”也做不了。
@@ -1320,6 +1341,7 @@ async function loadAlertConfig() {
     const r = await fetchT(CFG_API + '?cb=' + Date.now(), { cache: 'no-store' }, 5000);
     if (r.ok) {
       const j = await r.json();
+      if (j && j.hb) { cloudHb = j.hb; renderHeart(); }
       if (j && j.ok && j.cfg && Array.isArray(j.cfg.levels) && j.cfg.levels.length) {
         applyLevels(j.cfg.levels, j.cfg.repeatMinutes);
         // 云端是锁屏推送的依据，基准/点差也以云端为准，避免页面和推送不一致
@@ -1722,6 +1744,7 @@ function openSettings() {
   showCfgLast();
   fillCfgVer();
   renderCloudCfg(null);
+  renderHeart();
   document.getElementById('settingsPanel').classList.add('show');
   // 打开面板就重新核一次云端，确保“云端档位”这一行是最新的，不是上次缓存的
   getCloudCfg(5000).then(c => { if (c) renderCloudCfg(c); });
