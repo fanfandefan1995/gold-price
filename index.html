@@ -364,6 +364,13 @@ canvas#sparkline {
 .cfg-last {
   font-size: 0.75em;
   color: var(--text-dim);
+  margin-bottom: 6px;
+  word-break: break-all;
+}
+.cfg-ver {
+  font-size: 0.68em;
+  color: var(--text-dim);
+  opacity: .75;
   margin-bottom: 12px;
   word-break: break-all;
 }
@@ -639,6 +646,7 @@ canvas#sparkline {
     <button class="alert-test-btn ghost" onclick="resetLevelsToFile()">↺ 恢复为配置文件里的档位</button>
     <div class="cfg-status" id="cfgStatus"></div>
     <div class="cfg-last" id="cfgLast"></div>
+    <div class="cfg-ver" id="cfgVer"></div>
 
     <button class="alert-test-btn" onclick="testAlert()">🔔 测试提醒效果（横幅+震动+响铃+通知）</button>
     <button class="panel-close" onclick="saveSettings()">保存</button>
@@ -1055,6 +1063,8 @@ const CFG_LS_KEY = 'goldToolLevels';
 const CFG_NTFY_TOPIC = 'gold-cfg-9k2m7x4q';
 const CFG_NTFY_URL = 'https://ntfy.sh/' + CFG_NTFY_TOPIC;
 const CFG_SYNC_LS = 'goldCfgSyncedAt';
+// 页面版本戳：设置面板底部显示，用来一眼确认手机加载的是不是最新版（旧版没有超时，会卡死）
+const PAGE_VER = 'v2026-12-11 硬超时版';
 let alertCfg = { levels: [], lower: null, upper: null };
 let cfgRepeatMinutes = 2;
 let lastAnnouncedLevel = null; // 本次已播报的最深档位；价格回升或确认后重置
@@ -1101,6 +1111,12 @@ function showCfgLast() {
   const when = (d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
   const how = rec.mode === 'ntfy' ? '备用通道（1 分钟内生效）' : '直连云端（立即生效）';
   el.textContent = '上次成功同步：' + when + '，' + how;
+}
+
+function fillCfgVer() {
+  const el = document.getElementById('cfgVer');
+  if (!el) return;
+  el.textContent = '页面版本 ' + PAGE_VER + '（同步最多 13 秒必有结果）';
 }
 
 // 带硬超时的 fetch：网络挂起时不再无限等待（否则按钮会一直卡在“同步中”）
@@ -1188,7 +1204,7 @@ async function loadAlertConfig() {
   if (hadLocal) return;
 
   try {
-    const resp = await fetch('alert-config.json?cb=' + Date.now());
+    const resp = await fetchT('alert-config.json?cb=' + Date.now(), {}, 5000);
     if (resp.ok) {
       const j = await resp.json();
       alertCfg.upper = j.upper;
@@ -1561,6 +1577,7 @@ function openSettings() {
   const stEl = document.getElementById('cfgStatus');
   if (stEl) { stEl.textContent = ''; stEl.className = 'cfg-status'; }
   showCfgLast();
+  fillCfgVer();
   document.getElementById('settingsPanel').classList.add('show');
 }
 
@@ -1614,7 +1631,8 @@ startAutoRefresh();
 
 // Register Service Worker (for PWA install)
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('./sw.js').catch(() => {});
+  // updateViaCache:'none' 让浏览器每次都向网络校验 sw.js，避免 CDN 缓存把旧版 SW 留住
+  navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).catch(() => {});
 }
 </script>
 </body>

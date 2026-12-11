@@ -1,4 +1,4 @@
-const CACHE_NAME = 'gold-tool-v3';
+const CACHE_NAME = 'gold-tool-v4';
 const ASSETS = ['./', './index.html', './manifest.json', './icon.svg'];
 
 self.addEventListener('install', e => {
@@ -31,9 +31,11 @@ self.addEventListener('fetch', e => {
   }
 
   // 2) 页面导航 / index.html：network-first，拿到就刷新缓存；断网才回退缓存
+  //    cache:'no-store' 会连带发出 Cache-Control:no-cache，绕过 GitHub Pages 的 10 分钟边缘缓存，
+  //    否则发版后还会一直拿到旧 HTML（旧版没有超时，会卡在“同步中”）
   if (e.request.mode === 'navigate' || url.endsWith('/index.html') || url.endsWith('/')) {
     e.respondWith(
-      fetch(e.request)
+      fetch(e.request, { cache: 'no-store' })
         .then(resp => {
           const copy = resp.clone();
           caches.open(CACHE_NAME).then(cache => cache.put(e.request, copy));
