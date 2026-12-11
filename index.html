@@ -1129,6 +1129,7 @@ function fillCfgVer() {
 
 // ===== 云端回执校验：不看“请求发出去没”，只看“云端真的变成新档位没” =====
 let cloudCfgCache = null;
+let cloudNoteOverride = '';
 
 async function getCloudCfg(ms = 6000) {
   try {
@@ -1155,13 +1156,14 @@ function fmtTs(ts) {
 // 把“云端到底是几档”写在面板里，跟页面档位并排对比。
 // 这一行就是用户唯一能核对“锁屏到底按多少判断”的地方。
 function renderCloudCfg(cfg) {
-  if (cfg) cloudCfgCache = cfg;
+  if (cfg) { cloudCfgCache = cfg; cloudNoteOverride = ''; }
   const el = document.getElementById('cfgCloud');
   if (!el) return;
   const c = cloudCfgCache;
   if (!c || !Array.isArray(c.levels) || !c.levels.length) {
-    el.textContent = '云端：没读到（锁屏推送是否生效无法确认）';
-    el.className = 'cfg-cloud warn';
+    // 读不到云端有两种情况，不能都写成“无法确认”，否则会被误认为推送失败
+    el.textContent = cloudNoteOverride || '云端：没读到（锁屏推送是否生效无法确认）';
+    el.className = 'cfg-cloud' + (cloudNoteOverride ? '' : ' warn');
     return;
   }
   const mine = normalizeLevels(alertCfg.levels).join(' / ');
@@ -1199,6 +1201,7 @@ async function ntfyDelivered(payload) {
 async function confirmCfgInBackground(payload, statusEl, viaText, mode, repushFn) {
   const levels = payload.levels;
   const sinceTs = payload.updatedAt;
+  cloudNoteOverride = '';
   const t0 = Date.now();
   const maxMs = 100000;
   let repushed = false;
@@ -1225,6 +1228,10 @@ async function confirmCfgInBackground(payload, statusEl, viaText, mode, repushFn
         const delivered = await ntfyDelivered(payload);
         if (delivered) {
           markCfgSynced('ntfy');
+          // 已确认送达：把“读不到云端”换成中性说明，别让它看着像失败
+          cloudCfgCache = null;
+          cloudNoteOverride = '云端回执：本机网络读不到（不影响锁屏）。备用通道已确认收到，1 分钟内按新档位生效。';
+          renderCloudCfg(null);
           statusEl.textContent = '✅ 已送达备用通道（档位 ' + normalizeLevels(levels).join(' / ') +
             '）。这台手机连不上 Cloudflare，查不了云端回执，但锁屏推送会在 1 分钟内自动换成新档位。';
           statusEl.className = 'cfg-status ok';
