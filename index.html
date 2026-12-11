@@ -246,6 +246,17 @@ canvas#sparkline {
   padding: 16px 0;
 }
 .footer a { color: var(--accent); text-decoration: none; }
+.footer .page-ver {
+  display: inline-block;
+  margin-top: 8px;
+  padding: 2px 10px;
+  border-radius: 10px;
+  background: rgba(255,255,255,0.06);
+  border: 1px solid rgba(255,255,255,0.08);
+  font-size: 0.95em;
+  letter-spacing: .3px;
+  color: var(--text-dim);
+}
 
 /* Settings Panel */
 .settings-toggle {
@@ -605,6 +616,7 @@ canvas#sparkline {
   数据来源：<span class="source-badge" id="sourceBadge">连接中</span><br>
   仅供参考，不构成投资建议<br>
   <span id="lastUpdate"></span>
+  <div class="page-ver" id="pageVer">页面版本 --</div>
 </div>
 
 <!-- Settings -->
@@ -1072,8 +1084,11 @@ const CFG_LS_KEY = 'goldToolLevels';
 const CFG_NTFY_TOPIC = 'gold-cfg-9k2m7x4q';
 const CFG_NTFY_URL = 'https://ntfy.sh/' + CFG_NTFY_TOPIC;
 const CFG_SYNC_LS = 'goldCfgSyncedAt';
-// 页面版本戳：设置面板底部显示，用来一眼确认手机加载的是不是最新版（旧版没有超时，会卡死）
-const PAGE_VER = 'v2026-12-11 硬超时版';
+// 页面版本戳：页面最下方 + 设置面板底部各显示一份。
+// 规则：每次改功能就升这里（日期 + 递增序号 + 一句话说明）。
+// 用户在手机上只要对照这个号，就知道新版有没有真的加载到。
+// 历史：#1 硬超时版 → #2 回执校验 → #3 双保存修复 → #4 打卡机
+const PAGE_VER = 'v2026-12-11.4 打卡版';
 let alertCfg = { levels: [], lower: null, upper: null };
 let cfgRepeatMinutes = 2;
 let lastAnnouncedLevel = null; // 本次已播报的最深档位；价格回升或确认后重置
@@ -1123,9 +1138,12 @@ function showCfgLast() {
 }
 
 function fillCfgVer() {
+  const short = '页面版本 ' + PAGE_VER;
   const el = document.getElementById('cfgVer');
-  if (!el) return;
-  el.textContent = '页面版本 ' + PAGE_VER + '（最坏约 20 秒必有结果）';
+  if (el) el.textContent = short + '（最坏约 20 秒必有结果）';
+  // 页面最下方也放一份：不打开设置面板就能直接对照
+  const foot = document.getElementById('pageVer');
+  if (foot) foot.textContent = short;
 }
 
 // ===== 云端回执校验：不看“请求发出去没”，只看“云端真的变成新档位没” =====
@@ -1817,6 +1835,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 // ===== Init =====
+fillCfgVer();
 loadAlertConfig();
 drawChart();
 fetchGoldPrice();
