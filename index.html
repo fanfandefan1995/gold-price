@@ -1116,7 +1116,7 @@ function showCfgLast() {
 function fillCfgVer() {
   const el = document.getElementById('cfgVer');
   if (!el) return;
-  el.textContent = '页面版本 ' + PAGE_VER + '（同步最多 13 秒必有结果）';
+  el.textContent = '页面版本 ' + PAGE_VER + '（最坏约 20 秒必有结果）';
 }
 
 // 带硬超时的 fetch：网络挂起时不再无限等待（否则按钮会一直卡在“同步中”）
